@@ -2,8 +2,8 @@ import { one, query } from '../db/index.js';
 import type { CurrentUser } from '../lib/auth.js';
 import { iso } from '../lib/repo.js';
 
-/** Human labels for the recorded events, shared by the bell and the dashboard feed. */
-const EVENT_LABELS: Record<string, string> = {
+/** Human labels for the recorded events, shared by the bell, the dashboard feed and activity. */
+export const EVENT_LABELS: Record<string, string> = {
   RequestRaised: 'Request raised',
   RequestPassedReview: 'Passed to the next reviewer',
   RequestReturned: 'Returned for editing',

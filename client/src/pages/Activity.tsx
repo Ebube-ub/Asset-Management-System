@@ -55,16 +55,16 @@ export function ActivityPage() {
     return out;
   }, [items]);
 
-  const emptyTitle = search ? 'No matches' : scope === 'mine' ? 'No actions yet' : 'No activity yet';
+  const emptyTitle = search ? 'No activity matches this search' : 'No activity yet';
   const emptyMessage = search
-    ? 'Try another word, reference or name.'
-    : 'Request and asset events show up here.';
+    ? 'Try a different word, reference or name.'
+    : 'Request and asset events appear here as they happen.';
 
   return (
     <div className="space-y-5">
       <PageHeader
         title="Activity"
-        subtitle="Every action on requests and assets."
+        subtitle="Every recorded action on requests and assets."
       />
 
       <Card>

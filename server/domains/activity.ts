@@ -1,44 +1,7 @@
 import { query } from '../db/index.js';
 import type { CurrentUser } from '../lib/auth.js';
 import { iso } from '../lib/repo.js';
-
-/** Short, plain action titles for the activity feed. */
-const ACTIVITY_LABELS: Record<string, string> = {
-  RequestRaised: 'Request raised',
-  RequestPassedReview: 'Passed review',
-  RequestReturned: 'Sent back',
-  RequestResubmitted: 'Resubmitted',
-  RequestEdited: 'Edited',
-  ApprovalRequested: 'Approval requested',
-  ApprovalPassed: 'Approval given',
-  RequestRejected: 'Rejected',
-  RequestCancelled: 'Cancelled',
-  RequestCompleted: 'Completed',
-  StockChecked: 'Stock checked',
-  ItemIssued: 'Items issued',
-  ItemClosed: 'Closed',
-  ItemRequoted: 'Requoted',
-  QuoteRecorded: 'Quotes recorded',
-  QuoteChosen: 'Quote chosen',
-  FinancialDecisionRecorded: 'Decision recorded',
-  PurchaseRecorded: 'Purchase logged',
-  AssetRegistered: 'Registered',
-  AssetAssigned: 'Assigned',
-  AssetIssued: 'Issued',
-  AssetHandedOver: 'Handed over',
-  AssetCollected: 'Collected',
-  AssetDetailsUpdated: 'Details updated',
-  AssetTransferred: 'Transferred',
-  AssetReturned: 'Returned',
-  AssetReturnedToStock: 'Returned to stock',
-  ItemReturned: 'Item returned',
-  ReturnRequested: 'Return requested',
-  TransferRequested: 'Transfer requested',
-  DisposalProposed: 'Disposal proposed',
-  DisposalApproved: 'Disposal approved',
-  DisposalRejected: 'Disposal rejected',
-  AssetDisposed: 'Asset disposed',
-};
+import { EVENT_LABELS } from './notifications.js';
 
 type FeedRow = {
   id: string;
@@ -92,7 +55,7 @@ export async function activityFeed(
       id: r.id,
       kind: r.kind,
       event: r.event,
-      title: ACTIVITY_LABELS[r.event] ?? r.event,
+      title: EVENT_LABELS[r.event] ?? r.event,
       note: r.note,
       actor: r.actor,
       ref: r.ref,
