@@ -6,6 +6,7 @@ import { Spinner } from './components/ui';
 
 import { LoginPage } from './pages/Login';
 import { DashboardPage } from './pages/Dashboard';
+import { ActivityPage } from './pages/Activity';
 import { RequestsPage } from './pages/Requests';
 import { NewRequestPage } from './pages/NewRequest';
 import { RequestDetailPage } from './pages/RequestDetail';
@@ -72,6 +73,7 @@ export function App() {
         }
       >
         <Route path="/dashboard" element={<DashboardPage />} />
+        <Route path="/activity" element={<ActivityPage />} />
         <Route path="/requests" element={<RequestsPage />} />
         <Route path="/requests/new" element={<NewRequestPage />} />
         <Route path="/requests/:id" element={<RequestDetailPage />} />

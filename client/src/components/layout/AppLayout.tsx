@@ -26,6 +26,7 @@ import { ROLE_LABELS, type Role } from '@shared/domain';
 
 const TITLES: { match: RegExp; title: string; parent?: string; parentTo?: string }[] = [
   { match: /^\/dashboard$/, title: 'Dashboard' },
+  { match: /^\/activity$/, title: 'Activity' },
   { match: /^\/requests$/, title: 'Requests' },
   { match: /^\/requests\/new$/, title: 'New Request', parent: 'Requests', parentTo: '/requests' },
   { match: /^\/requests\/[^/]+\/edit$/, title: 'Edit request', parent: 'Request detail', parentTo: '/requests' },

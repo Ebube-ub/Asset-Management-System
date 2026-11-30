@@ -1,6 +1,7 @@
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
 import {
+  Activity,
   ArrowLeftRight,
   BarChart3,
   Boxes,
@@ -39,7 +40,10 @@ type NavItem = {
 const GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: 'Overview',
-    items: [{ key: 'dashboard', label: 'Dashboard', to: '/dashboard', icon: <LayoutDashboard className="h-[17px] w-[17px]" /> }],
+    items: [
+      { key: 'dashboard', label: 'Dashboard', to: '/dashboard', icon: <LayoutDashboard className="h-[17px] w-[17px]" /> },
+      { key: 'activity', label: 'Activity', to: '/activity', icon: <Activity className="h-[17px] w-[17px]" /> },
+    ],
   },
   {
     title: 'Requests',

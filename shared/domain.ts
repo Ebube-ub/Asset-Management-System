@@ -182,6 +182,7 @@ export const CONDITION_LABELS: Record<'new' | 'good' | 'fair' | 'poor', string> 
  */
 export const NAV_PERMISSIONS = {
   dashboard: '*',
+  activity: '*',
   requests: '*',
   approvals: ['team_lead', 'line_manager', 'administrator'] as Role[],
   stock: ['stock_manager', 'administrator'] as Role[],

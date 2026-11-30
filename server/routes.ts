@@ -88,6 +88,7 @@ import {
 } from './domains/organisation.js';
 import { dashboard } from './domains/dashboard.js';
 import { markNotificationsRead, notificationFeed } from './domains/notifications.js';
+import { activityFeed } from './domains/activity.js';
 import { runReport, reportsIndex } from './domains/reports.js';
 import { ALL_ROLES } from '../shared/domain.js';
 
@@ -235,6 +236,22 @@ api.post(
   requireAuth,
   asyncHandler(async (req, res) => {
     res.json(await markNotificationsRead(req.user!));
+  }),
+);
+
+// ------------------------------------------------------------------
+// Activity feed
+// ------------------------------------------------------------------
+api.get(
+  '/activity',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    res.json(
+      await activityFeed(req.user!, {
+        scope: req.query.scope as 'mine' | 'all' | undefined,
+        q: req.query.q as string | undefined,
+      }),
+    );
   }),
 );
 
