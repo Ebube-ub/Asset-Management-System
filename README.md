@@ -85,8 +85,15 @@ change it describes. When no provider is configured, messages are marked `skippe
 | `MAIL_WEBHOOK_URL` | Alternative: POST `{ from, to, subject, text }` to an internal relay |
 | `MAIL_WEBHOOK_TOKEN` | Optional bearer token for that relay |
 | `APP_URL` | Public origin used in links (default `http://127.0.0.1:5173`) |
+| `MAIL_TEST_TO` | Test mode: redirect every notice to this address |
 
-Set `RESEND_API_KEY` or `MAIL_WEBHOOK_URL` (not both). Notices cover: request submitted, received for
+Set `RESEND_API_KEY` or `MAIL_WEBHOOK_URL` (not both). Values are read from the gitignored
+`.env` file in the project root (loaded by `server/lib/env.ts` on start-up); nothing is baked into
+the browser. Setting `MAIL_TEST_TO` sends every notice to that one address, with `[test]` in the
+subject and the real recipient in the first line — useful before a sender domain is verified,
+because Resend then only accepts the account owner's own address. The administrator's
+**Settings → Email delivery** card shows the active provider, the sender, the redirect and the
+last ten delivery attempts, and can send a test message through the same code notifications use. Notices cover: request submitted, received for
 review, approved, rejected, returned, resubmitted; approval requested and given; financial decision;
 purchase recorded; asset issued, handed over, collected, returned; and stock levels changed.
 

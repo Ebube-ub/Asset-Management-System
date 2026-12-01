@@ -1,3 +1,6 @@
+// First import on purpose: it fills process.env from .env before the mailer
+// (which reads APP_URL at import time) and the database are loaded.
+import './lib/env.js';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import path from 'node:path';

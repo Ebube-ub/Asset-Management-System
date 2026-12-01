@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Monitor, Moon, Save, Scale, Settings2, Sun } from 'lucide-react';
+import { AlertCircle, Mail, Monitor, Moon, Save, Scale, Settings2, Sun } from 'lucide-react';
 import { api } from '../lib/api';
 import {
   Badge,
@@ -21,6 +21,15 @@ import {
 } from '../components/ui';
 import { dateTime } from '../lib/format';
 import { useTheme, type ThemeMode } from '../lib/theme';
+
+const DELIVERY_STYLES: Record<string, string> = {
+  sent: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+  failed: 'bg-red-50 text-red-700 ring-red-200',
+  queued: 'bg-amber-50 text-amber-700 ring-amber-200',
+  skipped: 'bg-slate-100 text-slate-600 ring-slate-200',
+  duplicate: 'bg-slate-100 text-slate-600 ring-slate-200',
+  invalid: 'bg-red-50 text-red-700 ring-red-200',
+};
 
 const APPEARANCE: { mode: ThemeMode; label: string; copy: string; icon: React.ReactNode }[] = [
   { mode: 'light', label: 'Light', copy: 'Bright canvas, dark text', icon: <Sun className="h-4 w-4" /> },
@@ -46,6 +55,24 @@ export function SettingsPage() {
   }, [query.data]);
 
   const total = weights.price + weights.quality + weights.delivery + weights.warranty;
+
+  const email = useQuery({ queryKey: ['email-status'], queryFn: () => api<any>('/email/status') });
+
+  const sendTest = useMutation({
+    mutationFn: () => api<any>('/email/test', { method: 'POST', body: {} }),
+    onSuccess: (result: any) => {
+      if (result.result === 'sent') {
+        push(`Test email sent to ${result.deliveredTo}. Check that inbox.`, 'success');
+      } else {
+        push(
+          `The test was not delivered (${result.result}). ${result.log?.error ?? 'See the delivery log below.'}`,
+          'error',
+        );
+      }
+      void qc.invalidateQueries({ queryKey: ['email-status'] });
+    },
+    onError: (e: Error) => push(e.message, 'error'),
+  });
 
   const save = useMutation({
     mutationFn: (payload: any) => api<any>('/settings', { method: 'PUT', body: payload }),
@@ -263,6 +290,93 @@ export function SettingsPage() {
             </tbody>
           </Table>
         )}
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Email delivery"
+          subtitle="The server sends every notification — this is where delivery is configured"
+          action={
+            <Badge
+              className={
+                email.data?.provider
+                  ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                  : 'bg-amber-50 text-amber-700 ring-amber-200'
+              }
+            >
+              {email.data?.provider === 'resend' ? 'Resend' : email.data?.provider === 'webhook' ? 'Webhook relay' : 'Not configured'}
+            </Badge>
+          }
+        />
+        <div className="space-y-4 p-5">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Sender</p>
+              <p className="mt-1 break-all text-xs text-slate-700">{email.data?.from ?? '—'}</p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Test redirect</p>
+              <p className="mt-1 break-all text-xs text-slate-700">
+                {email.data?.testTo ?? 'Off — each message goes to its real recipient'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Links point to</p>
+              <p className="mt-1 break-all text-xs text-slate-700">{email.data?.appUrl ?? '—'}</p>
+            </div>
+          </div>
+
+          {!email.data?.provider ? (
+            <Callout tone="warning" title="No email provider configured">
+              Add <code className="font-mono text-[11px]">RESEND_API_KEY</code> to the server's{' '}
+              <code className="font-mono text-[11px]">.env</code> file and restart the server. Until then every notice is
+              recorded as <em>skipped</em> and nothing leaves the machine.
+            </Callout>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              loading={sendTest.isPending}
+              disabled={!email.data?.provider}
+              onClick={() => sendTest.mutate()}
+              icon={<Mail className="h-4 w-4" />}
+            >
+              Send test email
+            </Button>
+            <span className="text-[11px] text-slate-500">
+              Uses the same delivery code as every notification, so a delivered test means the workflow notices work too.
+            </span>
+          </div>
+
+          {(email.data?.recent ?? []).length === 0 ? (
+            <EmptyState title="No messages recorded yet" message="Every attempt appears here, including skipped ones." />
+          ) : (
+            <Table>
+              <thead>
+                <tr>
+                  <Th>When</Th>
+                  <Th>To</Th>
+                  <Th>Subject</Th>
+                  <Th>Status</Th>
+                  <Th>Detail</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {email.data.recent.map((row: any) => (
+                  <tr key={row.id}>
+                    <Td className="whitespace-nowrap text-xs text-slate-600">{dateTime(row.createdAt)}</Td>
+                    <Td className="text-xs text-slate-600">{row.toEmail}</Td>
+                    <Td className="max-w-[260px] truncate text-xs text-slate-700">{row.subject}</Td>
+                    <Td>
+                      <Badge className={DELIVERY_STYLES[row.status] ?? DELIVERY_STYLES.skipped}>{row.status}</Badge>
+                    </Td>
+                    <Td className="max-w-[260px] text-xs text-slate-500">{row.error ?? '—'}</Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          )}
+        </div>
       </Card>
 
       <Card className="p-4">

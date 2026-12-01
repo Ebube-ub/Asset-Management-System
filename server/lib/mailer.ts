@@ -11,6 +11,9 @@ import { uid } from './repo.js';
  *   MAIL_WEBHOOK_URL     POSTs { to, subject, text } to any internal relay
  *   MAIL_WEBHOOK_TOKEN   optional Bearer token for that relay
  *   APP_URL              public origin used to build links (default 127.0.0.1:5173)
+ *   MAIL_TEST_TO         test mode: every notice is redirected to this one
+ *                        address (a provider without a verified domain only
+ *                        accepts the account owner's own address)
  *
  * Every attempt is written to email_log first, keyed by a deterministic dedupe
  * key, so a retried action never sends the same notice twice and a delivery
@@ -28,7 +31,39 @@ export type MailInput = {
 
 export type MailResult = 'sent' | 'skipped' | 'failed' | 'duplicate' | 'invalid';
 
+export type MailStatus = {
+  /** Which provider would deliver a message right now, if any. */
+  provider: 'resend' | 'webhook' | null;
+  from: string;
+  /** Set while testing without a domain: every message goes to this address. */
+  testTo: string | null;
+  appUrl: string;
+};
+
 const APP_URL = (process.env.APP_URL ?? 'http://127.0.0.1:5173').replace(/\/+$/, '');
+
+function isEmail(value: string | null | undefined): value is string {
+  return !!value && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value);
+}
+
+function mailFrom(): string {
+  return process.env.MAIL_FROM ?? 'I4nnova Asset Management <no-reply@i4nnova.local>';
+}
+
+function testRecipient(): string | null {
+  const value = (process.env.MAIL_TEST_TO ?? '').trim();
+  return value || null;
+}
+
+/** What the settings screen shows about delivery, without exposing the key. */
+export function mailStatus(): MailStatus {
+  return {
+    provider: process.env.RESEND_API_KEY ? 'resend' : process.env.MAIL_WEBHOOK_URL ? 'webhook' : null,
+    from: mailFrom(),
+    testTo: testRecipient(),
+    appUrl: APP_URL,
+  };
+}
 
 export function appUrl(path: string): string {
   return `${APP_URL}${path.startsWith('/') ? path : `/${path}`}`;
@@ -39,7 +74,18 @@ export function mailConfigured(): boolean {
 }
 
 export async function sendMail(input: MailInput): Promise<MailResult> {
-  if (!input.to || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(input.to)) return 'invalid';
+  if (!isEmail(input.to)) return 'invalid';
+
+  // Test mode: a provider without a verified domain only accepts the account
+  // owner's own address, so every notice is redirected to one inbox. The
+  // email_log row still records who the notice was really written for.
+  const testTo = testRecipient();
+  if (testTo && !isEmail(testTo)) return 'invalid';
+  const recipient = testTo ?? input.to;
+  const subject = testTo ? `[test] ${input.subject}` : input.subject;
+  const body = testTo
+    ? `Test mode: this message was addressed to ${input.to} and redirected to ${testTo}.\n\n${input.body}`
+    : input.body;
 
   const id = uid();
   let inserted: { id: string }[];
@@ -67,8 +113,9 @@ export async function sendMail(input: MailInput): Promise<MailResult> {
   }
 
   try {
-    await deliver(input);
+    await deliver({ to: recipient, subject, body, attachments: input.attachments });
     await mark(id, 'sent', null);
+    if (process.env.NODE_ENV !== 'production') console.info(`[mail:sent] ${subject} → ${recipient}`);
     return 'sent';
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -92,8 +139,13 @@ async function mark(id: string, status: 'sent' | 'failed' | 'skipped', error: st
   }
 }
 
-async function deliver(input: MailInput): Promise<void> {
-  const from = process.env.MAIL_FROM ?? 'I4nnova Asset Management <no-reply@i4nnova.local>';
+async function deliver(message: {
+  to: string;
+  subject: string;
+  body: string;
+  attachments?: { filename: string; content: Buffer }[];
+}): Promise<void> {
+  const from = mailFrom();
   const resendKey = process.env.RESEND_API_KEY;
   const webhook = process.env.MAIL_WEBHOOK_URL;
 
@@ -103,12 +155,12 @@ async function deliver(input: MailInput): Promise<void> {
       headers: { 'content-type': 'application/json', authorization: `Bearer ${resendKey}` },
       body: JSON.stringify({
         from,
-        to: [input.to],
-        subject: input.subject,
-        text: input.body,
-        ...(input.attachments?.length
+        to: [message.to],
+        subject: message.subject,
+        text: message.body,
+        ...(message.attachments?.length
           ? {
-              attachments: input.attachments.map((a) => ({
+              attachments: message.attachments.map((a) => ({
                 filename: a.filename,
                 content: a.content.toString('base64'),
               })),
@@ -132,12 +184,12 @@ async function deliver(input: MailInput): Promise<void> {
       },
       body: JSON.stringify({
         from,
-        to: input.to,
-        subject: input.subject,
-        text: input.body,
-        ...(input.attachments?.length
+        to: message.to,
+        subject: message.subject,
+        text: message.body,
+        ...(message.attachments?.length
           ? {
-              attachments: input.attachments.map((a) => ({
+              attachments: message.attachments.map((a) => ({
                 filename: a.filename,
                 contentType: 'application/pdf',
                 content: a.content.toString('base64'),

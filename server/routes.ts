@@ -5,6 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { one, query } from './db/index.js';
 import { ApiError, asyncHandler, parseBody } from './lib/http.js';
+import { appUrl, mailBody, mailStatus, sendMail } from './lib/mailer.js';
 import {
   createSession,
   destroySession,
@@ -1064,6 +1065,58 @@ api.put(
       await setSetting('second_approver_id', input.secondApproverId ?? '');
     }
     res.json({ ok: true, settings: await getSettings() });
+  }),
+);
+
+// ------------------------------------------------------------------
+// Email delivery: what the settings screen reports, plus a test send
+// ------------------------------------------------------------------
+api.get(
+  '/email/status',
+  requireRoles('administrator'),
+  asyncHandler(async (_req, res) => {
+    const recent = await query(
+      `select id, to_email as "toEmail", subject, status, error,
+              created_at as "createdAt", sent_at as "sentAt"
+         from email_log order by created_at desc limit 10`,
+    );
+    res.json({ ...mailStatus(), recent });
+  }),
+);
+
+api.post(
+  '/email/test',
+  requireRoles('administrator'),
+  asyncHandler(async (req, res) => {
+    const input = parseBody(z.object({ to: z.string().trim().email().optional() }), req.body ?? {});
+    const status = mailStatus();
+    if (!status.provider) {
+      throw new ApiError(
+        400,
+        'No email provider is configured yet. Add RESEND_API_KEY to the server .env file and restart the server.',
+      );
+    }
+    // Address the message the way a real notice would be addressed; test mode
+    // redirects it to MAIL_TEST_TO when that is set.
+    const intendedTo = input.to ?? status.testTo ?? req.user!.email;
+    const dedupeKey = `test:${uid()}`;
+    const result = await sendMail({
+      to: intendedTo,
+      subject: 'I4nnova test email',
+      body: mailBody([
+        'This is a test message from Settings → Email delivery.',
+        `It was addressed to ${intendedTo}.`,
+        `Open the system: ${appUrl('/')}`,
+        '',
+        'If you can read this, delivery works and every notification uses the same path.',
+      ]),
+      dedupeKey,
+    });
+    const log = await one<{ status: string; error: string | null; sent_at: string | null }>(
+      `select status, error, sent_at from email_log where dedupe_key = $1`,
+      [dedupeKey],
+    );
+    res.json({ result, intendedTo, deliveredTo: status.testTo ?? intendedTo, log });
   }),
 );
 
