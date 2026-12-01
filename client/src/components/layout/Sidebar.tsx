@@ -12,6 +12,7 @@ import {
   Cog,
   DoorOpen,
   FileSpreadsheet,
+  Layers,
   LayoutDashboard,
   LogOut,
   PackageSearch,
@@ -56,6 +57,7 @@ const GROUPS: { title: string; items: NavItem[] }[] = [
     title: 'Procurement',
     items: [
       { key: 'stock', label: 'Stock Management', to: '/stock', icon: <PackageSearch className="h-[17px] w-[17px]" /> },
+      { key: 'bundles', label: 'Bundle Requests', to: '/bundles', icon: <Layers className="h-[17px] w-[17px]" /> },
       { key: 'quotations', label: 'Quotations', to: '/quotations', icon: <FileSpreadsheet className="h-[17px] w-[17px]" /> },
       { key: 'financial-approvals', label: 'Financial Approvals', to: '/financial-approvals', icon: <Wallet className="h-[17px] w-[17px]" /> },
       { key: 'purchases', label: 'Purchases', to: '/purchases', icon: <ShoppingCart className="h-[17px] w-[17px]" /> },

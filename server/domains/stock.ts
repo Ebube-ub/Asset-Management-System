@@ -502,7 +502,7 @@ export async function forwardBundle(user: CurrentUser, body: unknown) {
     });
   }
 
-  const viewUrl = appUrl(`/stock?bundle=${id}`);
+  const viewUrl = appUrl(`/bundles?bundle=${id}`);
   const documentLines: BundleDocumentLine[] = lines.map((l) => ({
     requestRef: l.requestRef,
     assetCategory: l.assetCategory,
@@ -619,7 +619,7 @@ export async function getBundle(bundleId: string) {
 /** The generated PDF, rebuilt from the stored bundle so it can be re-downloaded. */
 export async function bundlePdf(bundleId: string): Promise<{ filename: string; buffer: Buffer }> {
   const { bundle, lines } = await getBundle(bundleId);
-  const viewUrl = appUrl(`/stock?bundle=${bundleId}`);
+  const viewUrl = appUrl(`/bundles?bundle=${bundleId}`);
   const buffer = await buildBundlePdf({
     ref: String(bundle.ref),
     token: String(bundle.token),

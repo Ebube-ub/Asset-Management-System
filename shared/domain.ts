@@ -202,6 +202,7 @@ export const NAV_PERMISSIONS = {
   requests: '*',
   approvals: ['team_lead', 'line_manager', 'administrator'] as Role[],
   stock: ['stock_manager', 'administrator'] as Role[],
+  bundles: ['stock_manager', 'administrator'] as Role[],
   quotations: ['stock_manager', 'financial_executive', 'administrator'] as Role[],
   'financial-approvals': ['financial_executive', 'administrator'] as Role[],
   purchases: ['stock_manager', 'financial_executive', 'administrator'] as Role[],

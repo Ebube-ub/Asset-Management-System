@@ -33,6 +33,7 @@ const TITLES: { match: RegExp; title: string; parent?: string; parentTo?: string
   { match: /^\/requests\/[^/]+$/, title: 'Request detail', parent: 'Requests', parentTo: '/requests' },
   { match: /^\/approvals$/, title: 'Purchase Request' },
   { match: /^\/stock$/, title: 'Stock Management' },
+  { match: /^\/bundles$/, title: 'Bundle Requests' },
   { match: /^\/quotations$/, title: 'Quotations' },
   { match: /^\/quotations\/[^/]+$/, title: 'Quotation comparison', parent: 'Quotations', parentTo: '/quotations' },
   { match: /^\/financial-approvals$/, title: 'Financial Approvals' },

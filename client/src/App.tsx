@@ -12,6 +12,7 @@ import { NewRequestPage } from './pages/NewRequest';
 import { RequestDetailPage } from './pages/RequestDetail';
 import { ApprovalsPage } from './pages/Approvals';
 import { StockPage } from './pages/Stock';
+import { BundlesPage } from './pages/Bundles';
 import { QuotationsPage } from './pages/Quotations';
 import { QuotationDetailPage } from './pages/QuotationDetail';
 import { FinancialPage } from './pages/Financial';
@@ -80,6 +81,7 @@ export function App() {
         <Route path="/requests/:id/edit" element={<NewRequestPage />} />
         <Route path="/approvals" element={<Guard area="approvals"><ApprovalsPage /></Guard>} />
         <Route path="/stock" element={<Guard area="stock"><StockPage /></Guard>} />
+        <Route path="/bundles" element={<Guard area="bundles"><BundlesPage /></Guard>} />
         <Route path="/quotations" element={<Guard area="quotations"><QuotationsPage /></Guard>} />
         <Route path="/quotations/:id" element={<Guard area="quotations"><QuotationDetailPage /></Guard>} />
         <Route path="/financial-approvals" element={<Guard area="financial-approvals"><FinancialPage /></Guard>} />
