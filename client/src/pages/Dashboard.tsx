@@ -41,10 +41,10 @@ import { PriorityBadge, RequestStatusBadge } from '../components/badges';
 import { PRIORITY_LABELS, type Priority } from '@shared/domain';
 
 const PRIORITY_TONE: Record<string, string> = {
-  Critical: 'bg-red-500',
-  High: 'bg-orange-500',
-  Medium: 'bg-brand-500',
-  Low: 'bg-slate-400',
+  Critical: 'bg-red-700',
+  High: 'bg-red-300',
+  Medium: 'bg-amber-500',
+  Low: 'bg-emerald-500',
 };
 
 /** Chart tooltips follow the active theme instead of a fixed light card. */

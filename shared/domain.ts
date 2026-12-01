@@ -222,10 +222,10 @@ export function deriveRequestStatus(items: { status: ItemStatus }[]): RequestSta
 }
 
 export const PRIORITY_BADGE: Record<Priority, string> = {
-  critical: 'bg-red-50 text-red-700 ring-red-200',
-  high: 'bg-orange-50 text-orange-700 ring-orange-200',
-  medium: 'bg-blue-50 text-blue-700 ring-blue-200',
-  low: 'bg-slate-100 text-slate-600 ring-slate-200',
+  critical: 'bg-red-700 text-white ring-red-800',
+  high: 'bg-red-50 text-red-600 ring-red-200',
+  medium: 'bg-amber-50 text-amber-700 ring-amber-200',
+  low: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
 };
 
 export const REQUEST_STATUS_BADGE: Record<RequestStatus, string> = {
