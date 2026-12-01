@@ -15,6 +15,7 @@ import {
   FileField,
   Input,
   Modal,
+  Select,
   Spinner,
   Textarea,
   cn,
@@ -29,9 +30,21 @@ export function QuotationDetailPage() {
   const { push } = useToast();
   const qc = useQueryClient();
   const query = useQuery({ queryKey: ['quotation', id], queryFn: () => api<any>(`/quotations/lines/${id}`) });
+  const vendors = useQuery({ queryKey: ['vendors', 'active'], queryFn: () => api<any>('/vendors/active') });
+  const activeVendors = vendors.data?.rows ?? [];
 
   const [addOpen, setAddOpen] = useState(false);
-  const [form, setForm] = useState({ vendorName: '', amount: '', deliveryDays: '7', warrantyMonths: '12', qualityRating: '3' });
+  const [form, setForm] = useState({
+    vendorId: '',
+    vendorName: '',
+    reference: '',
+    quotedAt: new Date().toISOString().slice(0, 10),
+    validUntil: '',
+    amount: '',
+    deliveryDays: '7',
+    warrantyMonths: '12',
+    qualityRating: '3',
+  });
   const [doc, setDoc] = useState<{ url: string; name: string } | null>(null);
   const [chooseQuote, setChooseQuote] = useState<any | null>(null);
   const [reason, setReason] = useState('');
@@ -51,7 +64,17 @@ export function QuotationDetailPage() {
     onSuccess: () => {
       push('Quotation recorded and scored.', 'success');
       setAddOpen(false);
-      setForm({ vendorName: '', amount: '', deliveryDays: '7', warrantyMonths: '12', qualityRating: '3' });
+      setForm({
+        vendorId: '',
+        vendorName: '',
+        reference: '',
+        quotedAt: new Date().toISOString().slice(0, 10),
+        validUntil: '',
+        amount: '',
+        deliveryDays: '7',
+        warrantyMonths: '12',
+        qualityRating: '3',
+      });
       setDoc(null);
       reload();
     },
@@ -176,6 +199,13 @@ export function QuotationDetailPage() {
                           ) : (
                             <p className="mt-1 text-[10px] text-slate-400">No document attached</p>
                           )}
+                          {(q.reference || q.quotedAt || q.validUntil) ? (
+                            <p className="mt-1 text-[10px] text-slate-400">
+                              {q.reference ? `Ref ${q.reference}` : ''}
+                              {q.quotedAt ? ` · dated ${new Date(q.quotedAt).toLocaleDateString('en-GB')}` : ''}
+                              {q.validUntil ? ` · valid to ${new Date(q.validUntil).toLocaleDateString('en-GB')}` : ''}
+                            </p>
+                          ) : null}
                         </td>
                         <td className="px-3 py-3 font-semibold text-ink">{naira(q.amount)}</td>
                         <td className="px-3 py-3">{q.deliveryDays} days</td>
@@ -288,9 +318,17 @@ export function QuotationDetailPage() {
             </Button>
             <Button
               loading={addQuote.isPending}
+              disabled={!form.vendorId && !form.vendorName.trim()}
               onClick={() =>
                 addQuote.mutate({
-                  vendorName: form.vendorName,
+                  vendorId: form.vendorId || null,
+                  vendorName:
+                    form.vendorName ||
+                    activeVendors.find((v: any) => v.id === form.vendorId)?.name ||
+                    '',
+                  reference: form.reference || null,
+                  quotedAt: form.quotedAt || null,
+                  validUntil: form.validUntil || null,
                   amount: Number(form.amount),
                   deliveryDays: Number(form.deliveryDays),
                   warrantyMonths: Number(form.warrantyMonths),
@@ -306,9 +344,43 @@ export function QuotationDetailPage() {
         }
       >
         <div className="space-y-3">
-          <Field label="Vendor name" required>
-            <Input value={form.vendorName} onChange={(e) => setForm({ ...form, vendorName: e.target.value })} placeholder="e.g. Task Systems Ltd" />
+          <Field label="Vendor" required hint="Chosen from the Vendor Master List. Inactive vendors are not listed.">
+            <Select
+              value={form.vendorId}
+              onChange={(e) => setForm({ ...form, vendorId: e.target.value, vendorName: '' })}
+            >
+              <option value="">Choose a vendor…</option>
+              {activeVendors.map((v: any) => (
+                <option key={v.id} value={v.id}>
+                  {v.name} · {v.code}
+                </option>
+              ))}
+            </Select>
           </Field>
+          {!form.vendorId ? (
+            <Field label="Vendor name" hint="Use this only when the vendor is not on the master list yet.">
+              <Input
+                value={form.vendorName}
+                onChange={(e) => setForm({ ...form, vendorName: e.target.value })}
+                placeholder="e.g. Task Systems Ltd"
+              />
+            </Field>
+          ) : null}
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Quotation reference">
+              <Input
+                value={form.reference}
+                onChange={(e) => setForm({ ...form, reference: e.target.value })}
+                placeholder="The vendor's quote number"
+              />
+            </Field>
+            <Field label="Quotation date">
+              <Input type="date" value={form.quotedAt} onChange={(e) => setForm({ ...form, quotedAt: e.target.value })} />
+            </Field>
+            <Field label="Valid until">
+              <Input type="date" value={form.validUntil} onChange={(e) => setForm({ ...form, validUntil: e.target.value })} />
+            </Field>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Total amount (₦)" required hint="The total for this request line">
               <Input type="number" min={1} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />

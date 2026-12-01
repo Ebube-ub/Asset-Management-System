@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { one, query, withTransaction } from '../db/index.js';
-import { ApiError } from '../lib/http.js';
+import { ApiError, parseBody } from '../lib/http.js';
 import type { CurrentUser } from '../lib/auth.js';
 import {
   addRequestHistory,
@@ -57,6 +57,7 @@ export const createRequestSchema = z
     priority: z.enum(['critical', 'high', 'medium', 'low']),
     priorityJustification: optionalText,
     businessImpact: optionalText,
+    impactArea: z.enum(['operational', 'financial', 'compliance', 'people', 'customer']).optional().nullable(),
     lines: z.array(lineSchema).min(1, 'Add at least one asset.'),
   })
   .superRefine((value, ctx) => {
@@ -72,6 +73,13 @@ export const createRequestSchema = z
         code: z.ZodIssueCode.custom,
         path: ['businessImpact'],
         message: 'Describe the business impact if this is delayed.',
+      });
+    }
+    if ((value.priority === 'high' || value.priority === 'critical') && !value.impactArea) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['impactArea'],
+        message: 'Choose what the delay affects.',
       });
     }
   });
@@ -213,8 +221,8 @@ export async function createRequest(user: CurrentUser, input: CreateRequestInput
   await withTransaction(async (tx) => {
     await tx.query(
       `insert into request (id, ref, raised_by, raised_for, justification, priority, priority_justification,
-                            business_impact, status, current_reviewer_id, is_group)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+                            business_impact, impact_area, status, current_reviewer_id, is_group)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
       [
         requestId,
         ref,
@@ -224,6 +232,7 @@ export async function createRequest(user: CurrentUser, input: CreateRequestInput
         input.priority,
         input.priorityJustification ?? null,
         input.businessImpact ?? null,
+        input.impactArea ?? null,
         status,
         reviewer,
         isGroup,
@@ -436,8 +445,13 @@ export async function getRequest(user: CurrentUser, requestId: string) {
   const request = await one<Record<string, unknown>>(
     `select r.id, r.ref, r.raised_by as "raisedById", r.raised_for as "raisedForId", r.raised_at as "raisedAt",
             r.justification, r.priority, r.priority_justification as "priorityJustification",
-            r.business_impact as "businessImpact", r.status, r.current_reviewer_id as "currentReviewerId",
+            r.business_impact as "businessImpact", r.impact_area as "impactArea",
+            r.processor_id as "processorId", r.processor_assigned_at as "processorAssignedAt",
+            r.status, r.current_reviewer_id as "currentReviewerId",
             r.review_restarts as "reviewRestarts", r.is_group as "isGroup",
+            pr.name as "processorName", pr.email as "processorEmail", pab.name as "processorAssignedByName",
+            pr.job_title as "processorJobTitle",
+            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr where sr.staff_id = r.processor_id) as "processorRoles",
             r.returned_by as "returnedById", r.returned_at as "returnedAt", r.return_reason as "returnReason",
             r.resubmitted_at as "resubmittedAt",
             rb.name as "raisedByName", rb.email as "raisedByEmail", rf.name as "raisedForName",
@@ -448,6 +462,8 @@ export async function getRequest(user: CurrentUser, requestId: string) {
        join staff rf on rf.id = r.raised_for
        left join staff cr on cr.id = r.current_reviewer_id
        left join staff ret on ret.id = r.returned_by
+       left join staff pr on pr.id = r.processor_id
+       left join staff pab on pab.id = r.processor_assigned_by
       where r.id = $1`,
     [requestId],
   );
@@ -560,8 +576,23 @@ export async function getRequest(user: CurrentUser, requestId: string) {
       .filter((s): s is { id: string; name: string } => !!s);
   }
 
+  const forwards = await query<Record<string, unknown>>(
+    `select f.id, f.token, f.note, f.created_at as "createdAt",
+            fs.name as "fromName", ts.name as "toName", ts.job_title as "toJobTitle",
+            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr where sr.staff_id = f.to_staff_id) as "toRoles"
+       from request_forward f
+       join staff fs on fs.id = f.from_staff_id
+       join staff ts on ts.id = f.to_staff_id
+      where f.request_id = $1
+      order by f.created_at desc`,
+    [requestId],
+  );
+
   const sitsWithMe = approvals.find(
     (a) => a.status === 'pending' && user.roles.includes(a.requiredRole as Role),
+  );
+  const isOpen = !['rejected', 'cancelled', 'fulfilled', 'partly_fulfilled', 'closed'].includes(
+    String(request.status),
   );
 
   return {
@@ -582,12 +613,17 @@ export async function getRequest(user: CurrentUser, requestId: string) {
     quotes: quotes.map((q) => ({ ...q, amount: Number(q.amount), recordedAt: isoDate(q.recordedAt) })),
     choice: choice ? { ...choice, weightsUsed: choice.weightsUsed, chosenAt: isoDate(choice.chosenAt) } : null,
     purchases: purchased.map((p) => ({ ...p, cost: Number(p.cost), recordedAt: isoDate(p.recordedAt) })),
+    forwards: toIso(forwards, ['createdAt']),
     reviewChain: chain,
     access: {
       ...access,
       canEdit: access.isRequester && request.status === 'returned',
       canResubmit: access.isRequester && request.status === 'returned',
       canDecideApproval: request.status === 'awaiting_approval' && !!sitsWithMe,
+      canAssignProcessor:
+        isOpen && (user.roles.includes('stock_manager') || user.roles.includes('administrator')),
+      canForward:
+        isOpen && (user.roles.includes('administrator') || (access.isReviewer && request.status === 'under_review')),
     },
   };
 }
@@ -965,6 +1001,7 @@ export const editRequestSchema = z
     priority: z.enum(['critical', 'high', 'medium', 'low']).optional(),
     priorityJustification: optionalText,
     businessImpact: optionalText,
+    impactArea: z.enum(['operational', 'financial', 'compliance', 'people', 'customer']).optional().nullable(),
     lines: z.array(lineSchema).min(1).optional(),
   })
   .superRefine((value, ctx) => {
@@ -981,6 +1018,13 @@ export const editRequestSchema = z
         code: z.ZodIssueCode.custom,
         path: ['businessImpact'],
         message: 'Describe the business impact if this is delayed.',
+      });
+    }
+    if (needsDetail && !value.impactArea) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['impactArea'],
+        message: 'Choose what the delay affects.',
       });
     }
   });
@@ -1075,7 +1119,7 @@ export async function updateReturnedRequest(
 
   await query(
     `update request set justification = coalesce($2, justification), priority = $3,
-            priority_justification = $4, business_impact = $5
+            priority_justification = $4, business_impact = $5, impact_area = coalesce($6, impact_area)
       where id = $1`,
     [
       requestId,
@@ -1083,6 +1127,7 @@ export async function updateReturnedRequest(
       priority,
       needsDetail ? (input.priorityJustification ?? null) : null,
       needsDetail ? (input.businessImpact ?? null) : null,
+      input.impactArea ?? null,
     ],
   );
 
@@ -1193,4 +1238,224 @@ export async function approvalsQueue(user: CurrentUser) {
     rows: rows.map((r) => ({ ...r, raisedAt: isoDate(r.raisedAt) })),
     teamSize: team.length,
   };
+}
+
+// ------------------------------------------------------------------
+// Processor assignment and forwarding
+// ------------------------------------------------------------------
+
+/** People who may process a request: stock managers and administrators. */
+export async function processorCandidates() {
+  const rows = await query<Record<string, unknown>>(
+    `select s.id, s.name, s.email, s.job_title as "jobTitle",
+            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr where sr.staff_id = s.id) as roles
+       from staff s
+      where s.left_at is null
+        and exists (select 1 from staff_role sr where sr.staff_id = s.id and sr.role in ('stock_manager','administrator'))
+      order by s.name`,
+  );
+  return { rows };
+}
+
+const processorSchema = z.object({
+  processorId: z.string().uuid().nullable(),
+});
+
+/**
+ * Assign or reassign the person processing the request. The processor is the
+ * stock-side owner once the request has cleared review; the assignment is kept
+ * with who made it and when, and always leaves a history entry.
+ */
+export async function assignProcessor(user: CurrentUser, requestId: string, body: unknown) {
+  const input = parseBody(processorSchema, body);
+  if (!user.roles.includes('stock_manager') && !user.roles.includes('administrator')) {
+    throw new ApiError(403, 'Only a stock manager or administrator can assign a processor.');
+  }
+  const request = await one<{ id: string; ref: string; status: string; processorId: string | null }>(
+    `select id, ref, status, processor_id as "processorId" from request where id = $1`,
+    [requestId],
+  );
+  if (!request) throw new ApiError(404, 'Request not found.');
+  if (['rejected', 'cancelled', 'fulfilled', 'partly_fulfilled', 'closed'].includes(request.status)) {
+    throw new ApiError(400, 'This request is closed, so its processor can no longer change.');
+  }
+
+  let name: string | null = null;
+  if (input.processorId) {
+    const person = await one<{ id: string; name: string; left_at: string | null; roles: string | null }>(
+      `select s.id, s.name, s.left_at,
+              (select string_agg(sr.role, ', ') from staff_role sr where sr.staff_id = s.id and sr.role in ('stock_manager','administrator')) as roles
+         from staff s where s.id = $1`,
+      [input.processorId],
+    );
+    if (!person) throw new ApiError(400, 'That person could not be found.');
+    if (person.left_at) throw new ApiError(400, 'That person has left the organisation.');
+    if (!person.roles) throw new ApiError(400, 'Only a stock manager or administrator can process a request.');
+    name = person.name;
+  }
+
+  await query(
+    `update request set processor_id = $2,
+            processor_assigned_by = case when $2::uuid is null then processor_assigned_by else $3::uuid end,
+            processor_assigned_at = case when $2::uuid is null then processor_assigned_at else now() end
+      where id = $1`,
+    [requestId, input.processorId, user.id],
+  );
+  await addRequestHistory({
+    requestId,
+    event: input.processorId ? 'ProcessorAssigned' : 'ProcessorCleared',
+    byStaffId: user.id,
+    note: input.processorId
+      ? `Assigned to ${name} as processor.`
+      : 'Processor assignment cleared.',
+  });
+  return getRequest(user, requestId);
+}
+
+/** Everyone who can receive a request or bundle: team leads, line managers, admins. */
+export async function reviewerDirectory() {
+  const rows = await query<Record<string, unknown>>(
+    `select s.id, s.name, s.email, s.job_title as "jobTitle",
+            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr
+              where sr.staff_id = s.id and sr.role in ('team_lead','line_manager','administrator')) as "reviewerRoles"
+       from staff s
+      where s.left_at is null
+        and exists (select 1 from staff_role sr where sr.staff_id = s.id and sr.role in ('team_lead','line_manager','administrator'))
+      order by s.name`,
+  );
+  return { rows };
+}
+
+/** Reviewers a request can be forwarded to: team leads, line managers, admins. */
+export async function forwardableReviewers(requestId: string) {
+  const request = await one<{ raised_by: string; raised_for: string; current_reviewer_id: string | null }>(
+    `select raised_by, raised_for, current_reviewer_id from request where id = $1`,
+    [requestId],
+  );
+  if (!request) throw new ApiError(404, 'Request not found.');
+  const rows = await query<Record<string, unknown>>(
+    `select distinct s.id, s.name, s.email, s.job_title as "jobTitle",
+            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr where sr.staff_id = s.id) as roles,
+            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr
+              where sr.staff_id = s.id and sr.role in ('team_lead','line_manager','administrator')) as "reviewerRoles",
+            (select count(*) from staff_role sr where sr.staff_id = s.id and sr.role = 'administrator')::int as "isAdmin"
+       from staff s
+      where s.left_at is null
+        and s.id <> $1
+        and exists (
+          select 1 from staff_role sr
+           where sr.staff_id = s.id and sr.role in ('team_lead','line_manager','administrator')
+        )
+      order by "reviewerRoles" desc, s.name`,
+    [request.raised_by],
+  );
+  return {
+    rows: rows
+      .filter((r) => String(r.id) !== request.raised_for)
+      .map((r) => ({ ...r, isCurrent: r.id === request.current_reviewer_id })),
+  };
+}
+
+const forwardSchema = z.object({
+  toStaffId: z.string().uuid({ message: 'Choose who to forward the request to.' }),
+  note: z.string().trim().max(1000).optional().nullable(),
+});
+
+/**
+ * Forward a request to another reviewer. The forward is recorded with a unique
+ * tracking token, the recipient becomes the current reviewer, and both people
+ * get an email carrying the token and a direct system link.
+ */
+export async function forwardRequest(user: CurrentUser, requestId: string, body: unknown) {
+  const input = parseBody(forwardSchema, body);
+  const request = await one<Record<string, unknown>>(
+    `select id, ref, status, raised_by as "raisedBy", raised_for as "raisedFor",
+            current_reviewer_id as "currentReviewerId"
+       from request where id = $1`,
+    [requestId],
+  );
+  if (!request) throw new ApiError(404, 'Request not found.');
+  const status = String(request.status);
+  if (!['under_review', 'awaiting_approval'].includes(status)) {
+    throw new ApiError(400, 'Only a request that is still in review or approval can be forwarded.');
+  }
+  const allowed =
+    user.roles.includes('administrator') ||
+    (status === 'under_review' && request.currentReviewerId === user.id);
+  if (!allowed) throw new ApiError(403, 'Only the current reviewer or an administrator can forward this request.');
+
+  const recipient = await one<{ id: string; name: string; email: string; left_at: string | null; roles: string | null }>(
+    `select s.id, s.name, s.email, s.left_at,
+            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr
+              where sr.staff_id = s.id and sr.role in ('team_lead','line_manager','administrator')) as roles
+       from staff s where s.id = $1`,
+    [input.toStaffId],
+  );
+  if (!recipient) throw new ApiError(400, 'That reviewer could not be found.');
+  if (recipient.left_at) throw new ApiError(400, 'That person has left the organisation.');
+  if (!recipient.roles) throw new ApiError(400, 'Choose a team lead, line manager or administrator.');
+  if (recipient.id === user.id) throw new ApiError(400, 'Choose someone other than yourself.');
+  if (recipient.id === request.raisedFor) throw new ApiError(400, 'The request cannot be forwarded to its own recipient.');
+
+  const token = `FWD-${new Date().getFullYear()}-${uid().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+  const forwardId = uid();
+  await withTransaction(async (tx) => {
+    await tx.query(
+      `insert into request_forward (id, request_id, token, from_staff_id, to_staff_id, note)
+       values ($1,$2,$3,$4,$5,$6)`,
+      [forwardId, requestId, token, user.id, recipient.id, input.note ?? null],
+    );
+    await tx.query(
+      `update request set current_reviewer_id = $2,
+              status = case when status = 'awaiting_approval' then 'under_review' else status end
+        where id = $1`,
+      [requestId, recipient.id],
+    );
+    if (status === 'awaiting_approval') {
+      await tx.query(
+        `update request_approval set status = 'pending' where request_id = $1 and status = 'pending'`,
+        [requestId],
+      );
+    }
+  });
+
+  await addRequestHistory({
+    requestId,
+    event: 'RequestForwarded',
+    byStaffId: user.id,
+    note:
+      `Forwarded to ${recipient.name} (${recipient.roles.replace(/,/g, ', ')}) — tracking ${token}.` +
+      (input.note ? ` ${input.note}` : ''),
+  });
+
+  const ref = String(request.ref);
+  const link = appUrl(`/requests/${requestId}`);
+  for (const to of await emailsForStaff([recipient.id])) {
+    void sendMail({
+      to,
+      subject: `${ref} — forwarded to you (${token})`,
+      body: mailBody([
+        `${user.name} forwarded ${ref} to you for review.`,
+        `Tracking reference: ${token}`,
+        input.note ? `Note: ${input.note}` : '',
+        'Sign in to view the request and record your decision:',
+        link,
+      ]),
+      dedupeKey: `request:${requestId}:forward:${forwardId}`,
+    });
+  }
+  for (const to of await emailsForStaff([String(request.raisedBy)])) {
+    void sendMail({
+      to,
+      subject: `${ref} — forwarded to ${recipient.name}`,
+      body: mailBody([
+        `${ref} was forwarded to ${recipient.name} for review.`,
+        `Tracking reference: ${token}`,
+        link,
+      ]),
+      dedupeKey: `request:${requestId}:forward:${forwardId}:requester`,
+    });
+  }
+
+  return getRequest(user, requestId);
 }

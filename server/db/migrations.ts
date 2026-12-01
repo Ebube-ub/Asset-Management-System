@@ -222,6 +222,87 @@ const migrations: Migration[] = [
       alter table asset_type alter column category_id set not null;
     `,
   },
+  {
+    // Requests gain a processor and a structured impact area; forwarding gets
+    // its own audit table so every forward carries a unique tracking reference.
+    id: '2026-12-01-request-processor-forwarding',
+    sql: `
+      alter table request add column if not exists processor_id uuid references staff(id);
+      alter table request add column if not exists processor_assigned_by uuid references staff(id);
+      alter table request add column if not exists processor_assigned_at timestamptz;
+      alter table request add column if not exists impact_area text;
+
+      create table if not exists request_forward (
+        id uuid primary key,
+        request_id uuid not null references request(id) on delete cascade,
+        token text not null unique,
+        from_staff_id uuid not null references staff(id),
+        to_staff_id uuid not null references staff(id),
+        note text,
+        created_at timestamptz not null default now()
+      );
+      create index if not exists request_forward_request_idx on request_forward(request_id);
+      create index if not exists request_forward_token_idx on request_forward(token);
+    `,
+  },
+  {
+    // Vendor master list, linked from quotations and purchases so history keeps
+    // the vendor even when the record is later deactivated.
+    id: '2026-12-01-vendor-master-list',
+    sql: `
+      create table if not exists vendor (
+        id uuid primary key,
+        name text not null,
+        code text not null,
+        contact_name text,
+        email text,
+        phone text,
+        address text,
+        category text,
+        tax_id text,
+        status text not null default 'active' check (status in ('active','inactive')),
+        notes text,
+        created_by uuid references staff(id),
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      );
+      create unique index if not exists vendor_code_unique on vendor (lower(code));
+      create unique index if not exists vendor_name_unique on vendor (lower(name));
+
+      alter table quote add column if not exists vendor_id uuid references vendor(id);
+      alter table quote add column if not exists reference text;
+      alter table quote add column if not exists quoted_at date;
+      alter table quote add column if not exists valid_until date;
+      alter table purchase add column if not exists vendor_id uuid references vendor(id);
+    `,
+  },
+  {
+    // A stock manager can forward several request lines together as one bundle.
+    id: '2026-12-01-bundle-forwarding',
+    sql: `
+      create table if not exists bundle_forward (
+        id uuid primary key,
+        ref text not null unique,
+        token text not null unique,
+        forwarded_by uuid not null references staff(id),
+        recipient_id uuid not null references staff(id),
+        note text,
+        operational_expenses numeric(14,2) not null default 0,
+        total numeric(14,2) not null default 0,
+        created_at timestamptz not null default now()
+      );
+      create sequence if not exists bundle_ref_seq;
+      create table if not exists bundle_forward_line (
+        id uuid primary key,
+        bundle_id uuid not null references bundle_forward(id) on delete cascade,
+        line_id uuid not null references request_line(id),
+        quantity integer not null,
+        unit_price numeric(14,2) not null default 0,
+        line_total numeric(14,2) not null default 0
+      );
+      create index if not exists bundle_forward_line_bundle_idx on bundle_forward_line(bundle_id);
+    `,
+  },
 ];
 
 export async function applyMigrations(): Promise<string[]> {

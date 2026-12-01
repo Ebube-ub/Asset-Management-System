@@ -4,6 +4,7 @@ import { ApiError, parseBody } from '../lib/http.js';
 import type { CurrentUser } from '../lib/auth.js';
 import { activeWeights, addRequestHistory, iso, recomputeRequestStatus, uid } from '../lib/repo.js';
 import { scoreQuotes, type ScoredQuote } from '../../shared/domain.js';
+import { requireActiveVendor } from './vendors.js';
 
 const priorityOrder = `case r.priority when 'critical' then 0 when 'high' then 1 when 'medium' then 2 else 3 end`;
 
@@ -54,11 +55,15 @@ export async function quotationDetail(lineId: string) {
 
   const weights = await activeWeights();
   const quotes = await query<any>(
-    `select q.id, q.vendor_name as "vendorName", q.amount, q.delivery_days as "deliveryDays",
+    `select q.id, q.vendor_name as "vendorName", q.vendor_id as "vendorId", q.reference,
+            q.quoted_at as "quotedAt", q.valid_until as "validUntil",
+            v.code as "vendorCode", v.status as "vendorStatus",
+            q.amount, q.delivery_days as "deliveryDays",
             q.warranty_months as "warrantyMonths", q.quality_rating as "qualityRating",
             q.document_url as "documentUrl", q.document_name as "documentName",
             q.recorded_at as "recordedAt", s.name as "recordedByName"
        from quote q join staff s on s.id = q.recorded_by
+       left join vendor v on v.id = q.vendor_id
       where q.request_line_id = $1 order by q.recorded_at`,
     [lineId],
   );
@@ -113,11 +118,15 @@ export async function quotationDetail(lineId: string) {
 }
 
 export const quoteSchema = z.object({
+  vendorId: z.string().uuid().optional().nullable(),
   vendorName: z.string().trim().min(1, 'Vendor name is required.'),
   amount: z.coerce.number().positive('Amount must be greater than zero.'),
   deliveryDays: z.coerce.number().int().min(0, 'Delivery days cannot be negative.'),
   warrantyMonths: z.coerce.number().int().min(0, 'Warranty cannot be negative.'),
   qualityRating: z.coerce.number().int().min(1).max(5),
+  reference: z.string().trim().max(80).optional().nullable(),
+  quotedAt: z.string().trim().max(20).optional().nullable(),
+  validUntil: z.string().trim().max(20).optional().nullable(),
   documentUrl: z.string().max(500).optional().nullable(),
   documentName: z.string().max(200).optional().nullable(),
 });
@@ -136,15 +145,21 @@ export async function addQuote(user: CurrentUser, lineId: string, body: unknown)
   if (!pending || Number(pending.count) === 0) {
     throw new ApiError(400, 'This line is not in the quotation stage.');
   }
+  const vendor = input.vendorId ? await requireActiveVendor(input.vendorId) : null;
+  const vendorName = vendor?.name ?? input.vendorName;
   const id = uid();
   await query(
-    `insert into quote (id, request_line_id, vendor_name, amount, delivery_days, warranty_months,
-                        quality_rating, document_url, document_name, recorded_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    `insert into quote (id, request_line_id, vendor_id, vendor_name, reference, quoted_at, valid_until,
+                        amount, delivery_days, warranty_months, quality_rating, document_url, document_name, recorded_by)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
     [
       id,
       lineId,
-      input.vendorName,
+      vendor?.id ?? null,
+      vendorName,
+      input.reference ?? null,
+      input.quotedAt || null,
+      input.validUntil || null,
       input.amount,
       input.deliveryDays,
       input.warrantyMonths,
@@ -159,7 +174,10 @@ export async function addQuote(user: CurrentUser, lineId: string, body: unknown)
     lineId,
     event: 'QuoteRecorded',
     byStaffId: user.id,
-    note: `${input.vendorName} — ₦${input.amount.toLocaleString()} · quality ${input.qualityRating}/5 · ${input.deliveryDays} days · ${input.warrantyMonths} months warranty.`,
+    note:
+      `${vendorName} — ₦${input.amount.toLocaleString()} · quality ${input.qualityRating}/5 · ${input.deliveryDays} days · ${input.warrantyMonths} months warranty.` +
+      (input.reference ? ` Quote ref ${input.reference}.` : '') +
+      (input.documentName ? ` Document: ${input.documentName}.` : ''),
   });
   return quotationDetail(lineId);
 }

@@ -18,25 +18,43 @@ import {
 import { activeWeights, getSettings, setSetting, uid } from './lib/repo.js';
 import {
   approvalsQueue,
+  assignProcessor,
   createRequest,
   createRequestSchema,
   editRequestSchema,
+  forwardRequest,
+  forwardableReviewers,
   getRequest,
   listRequests,
+  processorCandidates,
   resubmitRequest,
+  reviewerDirectory,
   reviewRequest,
   reviewSchema,
   updateReturnedRequest,
 } from './domains/requests.js';
 import {
+  bundlePdf,
+  bundlePreview,
   closeItem,
+  forwardBundle,
+  getBundle,
   issueItems,
+  listBundles,
   requoteItem,
   sendToQuotations,
   stockLevels,
   stockQueue,
   stockSummary,
 } from './domains/stock.js';
+import {
+  createVendor,
+  listVendors,
+  setVendorStatus,
+  updateVendor,
+  vendorHistory,
+} from './domains/vendors.js';
+import QRCode from 'qrcode';
 import { addQuote, chooseQuote, quotationDetail, quotationQueue, quoteSchema } from './domains/quotes.js';
 import { decide, financePending } from './domains/finance.js';
 import { awaitingPurchase, purchaseList, purchaseSchema, recordPurchase } from './domains/purchases.js';
@@ -332,6 +350,48 @@ api.get(
   }),
 );
 
+// The processor is the stock-side owner of a request after it clears review.
+api.get(
+  '/processors',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (_req, res) => {
+    res.json(await processorCandidates());
+  }),
+);
+
+api.post(
+  '/requests/:id/processor',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (req, res) => {
+    res.json(await assignProcessor(req.user!, req.params.id, req.body));
+  }),
+);
+
+api.get(
+  '/reviewers',
+  requireAuth,
+  asyncHandler(async (_req, res) => {
+    res.json(await reviewerDirectory());
+  }),
+);
+
+// Forwarding a request to another reviewer, with a unique tracking reference.
+api.get(
+  '/requests/:id/forwardable',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    res.json(await forwardableReviewers(req.params.id));
+  }),
+);
+
+api.post(
+  '/requests/:id/forward',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    res.json(await forwardRequest(req.user!, req.params.id, req.body));
+  }),
+);
+
 // ------------------------------------------------------------------
 // Stock management
 // ------------------------------------------------------------------
@@ -373,6 +433,104 @@ api.post(
   requireRoles('stock_manager', 'administrator'),
   asyncHandler(async (req, res) => {
     res.json(await requoteItem(req.user!, req.params.itemId));
+  }),
+);
+
+// ------------------------------------------------------------------
+// Vendor Master List
+// ------------------------------------------------------------------
+api.get(
+  '/vendors',
+  requireRoles('stock_manager', 'financial_executive', 'administrator'),
+  asyncHandler(async (_req, res) => {
+    res.json(await listVendors(true));
+  }),
+);
+
+api.get(
+  '/vendors/active',
+  requireRoles('stock_manager', 'financial_executive', 'administrator'),
+  asyncHandler(async (_req, res) => {
+    res.json(await listVendors(false));
+  }),
+);
+
+api.get(
+  '/vendors/:id',
+  requireRoles('stock_manager', 'financial_executive', 'administrator'),
+  asyncHandler(async (req, res) => {
+    res.json(await vendorHistory(req.params.id));
+  }),
+);
+
+api.post(
+  '/vendors',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (req, res) => {
+    res.status(201).json(await createVendor(req.user!, req.body));
+  }),
+);
+
+api.patch(
+  '/vendors/:id',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (req, res) => {
+    res.json(await updateVendor(req.params.id, req.body));
+  }),
+);
+
+api.post(
+  '/vendors/:id/status',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (req, res) => {
+    res.json(await setVendorStatus(req.params.id, req.body));
+  }),
+);
+
+// ------------------------------------------------------------------
+// Stock bundles
+// ------------------------------------------------------------------
+api.post(
+  '/stock/bundles/preview',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(z.object({ lineIds: z.array(z.string().uuid()).min(1).max(50) }), req.body);
+    res.json(await bundlePreview(body.lineIds));
+  }),
+);
+
+api.post(
+  '/stock/bundles/forward',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (req, res) => {
+    res.status(201).json(await forwardBundle(req.user!, req.body));
+  }),
+);
+
+api.get(
+  '/stock/bundles',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (_req, res) => {
+    res.json(await listBundles());
+  }),
+);
+
+api.get(
+  '/stock/bundles/:id',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (req, res) => {
+    res.json(await getBundle(req.params.id));
+  }),
+);
+
+api.get(
+  '/stock/bundles/:id/pdf',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (req, res) => {
+    const { filename, buffer } = await bundlePdf(req.params.id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
   }),
 );
 
@@ -482,6 +640,32 @@ api.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     res.json(await getAsset(req.params.id));
+  }),
+);
+
+// A QR code for this individual asset. It opens the asset record on sign-in.
+api.get(
+  '/assets/:id/qr.png',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const asset = await one<{ ref: string }>(`select ref from asset where id = $1`, [req.params.id]);
+    if (!asset) throw new ApiError(404, 'Asset not found.');
+    // Scan target: the public origin when configured, otherwise the origin the
+    // asset page is being served from, so a scan always lands on this system.
+    const origin = (process.env.APP_URL ?? `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    const png = await QRCode.toBuffer(`${origin}/assets/${req.params.id}`, {
+      type: 'png',
+      width: 640,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+    });
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader(
+      'Content-Disposition',
+      `${req.query.download ? 'attachment' : 'inline'}; filename="${asset.ref}-qr.png"`,
+    );
+    res.send(png);
   }),
 );
 

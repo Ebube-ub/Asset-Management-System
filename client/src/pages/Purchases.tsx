@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Receipt, ShoppingCart } from 'lucide-react';
+import { AlertTriangle, Building2, History, PencilLine, Plus, Power, Receipt, ShoppingCart } from 'lucide-react';
 import { api } from '../lib/api';
 import {
   Badge,
@@ -15,7 +15,9 @@ import {
   FileField,
   Input,
   Modal,
+  Select,
   Spinner,
+  Textarea,
   useToast,
 } from '../components/ui';
 import { PriorityBadge } from '../components/badges';
@@ -28,12 +30,77 @@ export function PurchasesPage() {
   const meta = useQuery({ queryKey: ['meta'], queryFn: () => api<any>('/meta') });
 
   const [target, setTarget] = useState<any | null>(null);
+  const [vendorId, setVendorId] = useState('');
   const [vendor, setVendor] = useState('');
   const [cost, setCost] = useState('');
   const [doc, setDoc] = useState<{ url: string; name: string } | null>(null);
   const [photo, setPhoto] = useState<{ url: string; name: string } | null>(null);
   const [units, setUnits] = useState<{ serialNumber: string; photo: { url: string; name: string } | null }[]>([]);
   const [note, setNote] = useState('');
+
+  const vendors = useQuery({ queryKey: ['vendors'], queryFn: () => api<any>('/vendors') });
+  const activeVendors = (vendors.data?.rows ?? []).filter((v: any) => v.status === 'active');
+  const [vendorOpen, setVendorOpen] = useState(false);
+  const [vendorEditing, setVendorEditing] = useState<any | null>(null);
+  const [vendorForm, setVendorForm] = useState({
+    name: '',
+    code: '',
+    contactName: '',
+    email: '',
+    phone: '',
+    address: '',
+    category: '',
+    taxId: '',
+    status: 'active',
+    notes: '',
+  });
+  const [vendorHistoryId, setVendorHistoryId] = useState<string | null>(null);
+  const vendorHistory = useQuery({
+    queryKey: ['vendor', vendorHistoryId],
+    queryFn: () => api<any>(`/vendors/${vendorHistoryId}`),
+    enabled: !!vendorHistoryId,
+  });
+
+  const saveVendor = useMutation({
+    mutationFn: () =>
+      vendorEditing
+        ? api<any>(`/vendors/${vendorEditing.id}`, { method: 'PATCH', body: vendorForm })
+        : api<any>('/vendors', { method: 'POST', body: vendorForm }),
+    onSuccess: () => {
+      push(vendorEditing ? 'Vendor updated.' : 'Vendor added to the master list.', 'success');
+      setVendorOpen(false);
+      setVendorEditing(null);
+      void qc.invalidateQueries({ queryKey: ['vendors'] });
+    },
+    onError: (e: Error) => push(e.message, 'error'),
+  });
+
+  const setVendorStatus = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: 'active' | 'inactive' }) =>
+      api<any>(`/vendors/${id}/status`, { method: 'POST', body: { status } }),
+    onSuccess: (_res, vars) => {
+      push(vars.status === 'inactive' ? 'Vendor deactivated. History is kept.' : 'Vendor reactivated.', 'success');
+      void qc.invalidateQueries({ queryKey: ['vendors'] });
+    },
+    onError: (e: Error) => push(e.message, 'error'),
+  });
+
+  const openVendor = (v?: any) => {
+    setVendorEditing(v ?? null);
+    setVendorForm({
+      name: v?.name ?? '',
+      code: v?.code ?? '',
+      contactName: v?.contactName ?? '',
+      email: v?.email ?? '',
+      phone: v?.phone ?? '',
+      address: v?.address ?? '',
+      category: v?.category ?? '',
+      taxId: v?.taxId ?? '',
+      status: v?.status ?? 'active',
+      notes: v?.notes ?? '',
+    });
+    setVendorOpen(true);
+  };
 
   const record = useMutation({
     mutationFn: (payload: any) => api<any>('/purchases', { method: 'POST', body: payload }),
@@ -127,6 +194,7 @@ export function PurchasesPage() {
                   size="sm"
                   onClick={() => {
                     setTarget(a);
+                    setVendorId(activeVendors.find((v: any) => v.name === a.vendorName)?.id ?? '');
                     setVendor(a.vendorName ?? '');
                     setCost(String(a.approvedAmount ?? ''));
                     setDoc(null);
@@ -203,6 +271,239 @@ export function PurchasesPage() {
         )}
       </Card>
 
+      <Card>
+        <CardHeader
+          title="Vendor Master List"
+          subtitle="One record per supplier, shared by quotations and purchases"
+          action={
+            <div className="flex gap-2">
+              <Button size="sm" onClick={() => openVendor()} icon={<Plus className="h-3.5 w-3.5" />}>
+                Add vendor
+              </Button>
+            </div>
+          }
+        />
+        {vendors.isLoading ? (
+          <Spinner />
+        ) : !vendors.data?.rows?.length ? (
+          <EmptyState
+            icon={<Building2 className="h-6 w-6" />}
+            title="No vendors yet"
+            message="Add the suppliers you buy from, then choose them when recording quotations and purchases."
+            action={<Button size="sm" onClick={() => openVendor()}>Add the first vendor</Button>}
+          />
+        ) : (
+          <div className="table-scroll">
+            <table className="w-full min-w-[900px] text-xs">
+              <thead>
+                <tr>
+                  {['Vendor', 'Code', 'Contact', 'Category', 'Status', 'Used', ''].map((h) => (
+                    <th
+                      key={h}
+                      className="border-b border-slate-100 bg-slate-50/60 px-3 py-2.5 text-left text-[10px] font-semibold uppercase tracking-wide text-slate-500"
+                    >
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {vendors.data.rows.map((v: any) => (
+                  <tr key={v.id}>
+                    <td className="border-b border-slate-50 px-3 py-2.5">
+                      <p className="font-semibold text-ink">{v.name}</p>
+                      <p className="text-[10px] text-slate-400">{v.email ?? 'No email'}</p>
+                    </td>
+                    <td className="border-b border-slate-50 px-3 py-2.5 font-mono text-[11px] text-slate-600">{v.code}</td>
+                    <td className="border-b border-slate-50 px-3 py-2.5 text-slate-600">
+                      {v.contactName ?? '—'}
+                      {v.phone ? <span className="block text-[10px] text-slate-400">{v.phone}</span> : null}
+                    </td>
+                    <td className="border-b border-slate-50 px-3 py-2.5 text-slate-600">{v.category ?? '—'}</td>
+                    <td className="border-b border-slate-50 px-3 py-2.5">
+                      <Badge
+                        className={
+                          v.status === 'active'
+                            ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                            : 'bg-slate-100 text-slate-500 ring-slate-200'
+                        }
+                      >
+                        {v.status === 'active' ? 'Active' : 'Inactive'}
+                      </Badge>
+                    </td>
+                    <td className="border-b border-slate-50 px-3 py-2.5 text-[11px] text-slate-500">
+                      {v.quoteCount} quote(s) · {v.purchaseCount} purchase(s)
+                    </td>
+                    <td className="border-b border-slate-50 px-3 py-2.5">
+                      <div className="flex flex-wrap gap-1">
+                        <Button size="sm" variant="ghost" onClick={() => setVendorHistoryId(v.id)} title="History">
+                          <History className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => openVendor(v)} title="Edit">
+                          <PencilLine className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          loading={setVendorStatus.isPending}
+                          onClick={() =>
+                            setVendorStatus.mutate({
+                              id: v.id,
+                              status: v.status === 'active' ? 'inactive' : 'active',
+                            })
+                          }
+                          title={v.status === 'active' ? 'Deactivate' : 'Reactivate'}
+                        >
+                          <Power className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="border-t border-slate-100 px-5 py-3 text-[11px] text-slate-500">
+          Inactive vendors cannot be chosen for new quotations or purchases. Their history stays on every record they
+          already appear on.
+        </p>
+      </Card>
+
+      <Modal
+        open={vendorOpen}
+        onClose={() => setVendorOpen(false)}
+        title={vendorEditing ? 'Edit vendor' : 'Add a vendor'}
+        description="A vendor code and name must be unique — duplicates are refused."
+        width="max-w-2xl"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setVendorOpen(false)} disabled={saveVendor.isPending}>
+              Cancel
+            </Button>
+            <Button
+              loading={saveVendor.isPending}
+              disabled={!vendorForm.name.trim() || !vendorForm.code.trim()}
+              onClick={() => saveVendor.mutate()}
+            >
+              {vendorEditing ? 'Save changes' : 'Add vendor'}
+            </Button>
+          </>
+        }
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Vendor name" required>
+            <Input value={vendorForm.name} onChange={(e) => setVendorForm({ ...vendorForm, name: e.target.value })} />
+          </Field>
+          <Field label="Vendor code" required hint="A short unique code, e.g. TSK-001">
+            <Input value={vendorForm.code} onChange={(e) => setVendorForm({ ...vendorForm, code: e.target.value })} />
+          </Field>
+          <Field label="Contact person">
+            <Input value={vendorForm.contactName} onChange={(e) => setVendorForm({ ...vendorForm, contactName: e.target.value })} />
+          </Field>
+          <Field label="Email">
+            <Input type="email" value={vendorForm.email} onChange={(e) => setVendorForm({ ...vendorForm, email: e.target.value })} />
+          </Field>
+          <Field label="Phone">
+            <Input value={vendorForm.phone} onChange={(e) => setVendorForm({ ...vendorForm, phone: e.target.value })} />
+          </Field>
+          <Field label="Vendor category">
+            <Input
+              value={vendorForm.category}
+              onChange={(e) => setVendorForm({ ...vendorForm, category: e.target.value })}
+              placeholder="e.g. IT hardware"
+            />
+          </Field>
+          <Field label="Business address">
+            <Input value={vendorForm.address} onChange={(e) => setVendorForm({ ...vendorForm, address: e.target.value })} />
+          </Field>
+          <Field label="Tax or registration details">
+            <Input value={vendorForm.taxId} onChange={(e) => setVendorForm({ ...vendorForm, taxId: e.target.value })} />
+          </Field>
+          <Field label="Status">
+            <Select value={vendorForm.status} onChange={(e) => setVendorForm({ ...vendorForm, status: e.target.value })}>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </Select>
+          </Field>
+          <Field label="Notes" hint="Optional internal note">
+            <Textarea
+              value={vendorForm.notes}
+              onChange={(e) => setVendorForm({ ...vendorForm, notes: e.target.value })}
+              className="min-h-[60px]"
+            />
+          </Field>
+        </div>
+      </Modal>
+
+      <Modal
+        open={!!vendorHistoryId}
+        onClose={() => setVendorHistoryId(null)}
+        title={vendorHistory.data ? `${vendorHistory.data.vendor.name} — history` : 'Vendor history'}
+        description={vendorHistory.data ? `${vendorHistory.data.vendor.code} · ${vendorHistory.data.vendor.status}` : undefined}
+        width="max-w-2xl"
+        footer={
+          <Button variant="outline" onClick={() => setVendorHistoryId(null)}>
+            Close
+          </Button>
+        }
+      >
+        {vendorHistory.isLoading ? (
+          <Spinner />
+        ) : vendorHistory.data ? (
+          <div className="space-y-4">
+            <div className="rounded-xl bg-slate-50 p-3 text-[11px] text-slate-600">
+              <p>
+                <span className="font-semibold text-ink">Contact:</span> {vendorHistory.data.vendor.contactName ?? '—'}
+                {vendorHistory.data.vendor.email ? ` · ${vendorHistory.data.vendor.email}` : ''}
+                {vendorHistory.data.vendor.phone ? ` · ${vendorHistory.data.vendor.phone}` : ''}
+              </p>
+              <p className="mt-1">
+                <span className="font-semibold text-ink">Address:</span> {vendorHistory.data.vendor.address ?? '—'}
+              </p>
+              <p className="mt-1">
+                <span className="font-semibold text-ink">Tax / registration:</span>{' '}
+                {vendorHistory.data.vendor.taxId ?? '—'}
+              </p>
+              {vendorHistory.data.vendor.notes ? (
+                <p className="mt-1">
+                  <span className="font-semibold text-ink">Notes:</span> {vendorHistory.data.vendor.notes}
+                </p>
+              ) : null}
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-ink">Quotations ({vendorHistory.data.quotes.length})</p>
+              {vendorHistory.data.quotes.length === 0 ? (
+                <p className="text-[11px] text-slate-500">No quotations recorded.</p>
+              ) : (
+                <ul className="mt-1 space-y-1 text-[11px] text-slate-600">
+                  {vendorHistory.data.quotes.map((q: any) => (
+                    <li key={q.id}>
+                      {q.ref} · {q.assetTypeName} · {naira(q.amount)} · {dateTime(q.recordedAt)}
+                      {q.reference ? ` · ref ${q.reference}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-ink">Purchases ({vendorHistory.data.purchases.length})</p>
+              {vendorHistory.data.purchases.length === 0 ? (
+                <p className="text-[11px] text-slate-500">No purchases recorded.</p>
+              ) : (
+                <ul className="mt-1 space-y-1 text-[11px] text-slate-600">
+                  {vendorHistory.data.purchases.map((p: any) => (
+                    <li key={p.id}>
+                      {p.ref} · {p.assetTypeName} · {naira(p.cost)} · {dateTime(p.recordedAt)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+
       <Modal
         open={!!target}
         onClose={() => setTarget(null)}
@@ -218,7 +519,10 @@ export function PurchasesPage() {
               onClick={() =>
                 record.mutate({
                   lineId: target.lineId,
-                  vendorName: vendor,
+                  vendorId: vendorId || null,
+                  vendorName: vendorId
+                    ? activeVendors.find((v: any) => v.id === vendorId)?.name ?? vendor
+                    : vendor,
                   cost: Number(cost),
                   receiptUrl: doc?.url ?? null,
                   receiptName: doc?.name ?? null,
@@ -238,13 +542,30 @@ export function PurchasesPage() {
             Approved amount: <span className="font-semibold text-ink">{naira(target?.approvedAmount ?? 0)}</span> ·{' '}
             {target?.approvedCount} item(s)
           </div>
-          <Field label="Vendor" required>
-            <Input value={vendor} onChange={(e) => setVendor(e.target.value)} list="vendor-options" placeholder="Who supplied the items?" />
-            <datalist id="vendor-options">
-              {(meta.data?.vendors ?? []).map((v: string) => (
-                <option key={v} value={v} />
+          <Field label="Vendor" required hint="Active vendors from the Vendor Master List only.">
+            <Select
+              value={vendorId}
+              onChange={(e) => {
+                const id = e.target.value;
+                setVendorId(id);
+                setVendor(id ? activeVendors.find((v: any) => v.id === id)?.name ?? '' : '');
+              }}
+            >
+              <option value="">Choose a vendor…</option>
+              {activeVendors.map((v: any) => (
+                <option key={v.id} value={v.id}>
+                  {v.name} · {v.code}
+                </option>
               ))}
-            </datalist>
+            </Select>
+            {!vendorId ? (
+              <Input
+                className="mt-2"
+                value={vendor}
+                onChange={(e) => setVendor(e.target.value)}
+                placeholder="Or type the vendor name if it is not in the master list"
+              />
+            ) : null}
           </Field>
           <Field label="Actual cost (₦)" required>
             <Input type="number" min={1} value={cost} onChange={(e) => setCost(e.target.value)} />

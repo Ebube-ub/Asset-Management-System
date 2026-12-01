@@ -22,6 +22,8 @@ export type MailInput = {
   subject: string;
   body: string;
   dedupeKey: string;
+  /** Optional documents attached to the message, e.g. a bundle request PDF. */
+  attachments?: { filename: string; content: Buffer }[];
 };
 
 export type MailResult = 'sent' | 'skipped' | 'failed' | 'duplicate' | 'invalid';
@@ -99,7 +101,20 @@ async function deliver(input: MailInput): Promise<void> {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${resendKey}` },
-      body: JSON.stringify({ from, to: [input.to], subject: input.subject, text: input.body }),
+      body: JSON.stringify({
+        from,
+        to: [input.to],
+        subject: input.subject,
+        text: input.body,
+        ...(input.attachments?.length
+          ? {
+              attachments: input.attachments.map((a) => ({
+                filename: a.filename,
+                content: a.content.toString('base64'),
+              })),
+            }
+          : {}),
+      }),
     });
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
@@ -115,7 +130,21 @@ async function deliver(input: MailInput): Promise<void> {
         'content-type': 'application/json',
         ...(process.env.MAIL_WEBHOOK_TOKEN ? { authorization: `Bearer ${process.env.MAIL_WEBHOOK_TOKEN}` } : {}),
       },
-      body: JSON.stringify({ from, to: input.to, subject: input.subject, text: input.body }),
+      body: JSON.stringify({
+        from,
+        to: input.to,
+        subject: input.subject,
+        text: input.body,
+        ...(input.attachments?.length
+          ? {
+              attachments: input.attachments.map((a) => ({
+                filename: a.filename,
+                contentType: 'application/pdf',
+                content: a.content.toString('base64'),
+              })),
+            }
+          : {}),
+      }),
     });
     if (!res.ok) throw new Error(`Mail webhook responded ${res.status}`);
     return;

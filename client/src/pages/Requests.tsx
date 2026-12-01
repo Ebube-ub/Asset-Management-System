@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowDownUp, ClipboardList, Filter, Plus, RotateCcw } from 'lucide-react';
+import { ArrowDownUp, ClipboardList, Filter, Layers, Package, Plus, RotateCcw } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import {
@@ -9,6 +9,7 @@ import {
   Card,
   EmptyState,
   ErrorState,
+  Modal,
   Pagination,
   SearchInput,
   Select,
@@ -26,6 +27,7 @@ export function RequestsPage() {
   const { user, hasRole } = useAuth();
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState(params.get('q') ?? '');
+  const [newOpen, setNewOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState('raisedAt');
   const [dir, setDir] = useState<'asc' | 'desc'>('desc');
@@ -70,7 +72,7 @@ export function RequestsPage() {
             approvals and handover.
           </p>
         </div>
-        <Button onClick={() => navigate('/requests/new')} icon={<Plus className="h-4 w-4" />}>
+        <Button onClick={() => setNewOpen(true)} icon={<Plus className="h-4 w-4" />}>
           New request
         </Button>
       </div>
@@ -167,6 +169,11 @@ export function RequestsPage() {
                             Group
                           </span>
                         ) : null}
+                        {Number(r.itemCount) > 1 && !r.isGroup ? (
+                          <span className="rounded-full bg-sky-50 px-1.5 py-0.5 text-[9px] font-semibold text-sky-700 ring-1 ring-sky-200">
+                            Bundle
+                          </span>
+                        ) : null}
                       </div>
                       <p className="max-w-[260px] truncate text-[11px] text-slate-400">{r.justification}</p>
                     </Td>
@@ -196,6 +203,38 @@ export function RequestsPage() {
         Signed in as {user?.name}. A rejected request is closed, but a returned one stays open — edit it and resubmit from
         the request page.
       </p>
+
+      <Modal
+        open={newOpen}
+        onClose={() => setNewOpen(false)}
+        title="What would you like to request?"
+        description="Both follow the same review, approval and stock workflow. A bundle is one request that can hold several items."
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => navigate('/requests/new')}
+            className="rounded-2xl border border-slate-200 p-4 text-left transition-colors hover:border-brand-300 hover:bg-brand-50/40"
+          >
+            <Package className="h-5 w-5 text-brand-500" />
+            <p className="mt-2 text-sm font-semibold text-ink">Single request</p>
+            <p className="mt-1 text-[11.5px] leading-relaxed text-slate-500">
+              One item or one type of item, with its own reason and priority.
+            </p>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/requests/new?mode=bundle')}
+            className="rounded-2xl border border-slate-200 p-4 text-left transition-colors hover:border-brand-300 hover:bg-brand-50/40"
+          >
+            <Layers className="h-5 w-5 text-brand-500" />
+            <p className="mt-2 text-sm font-semibold text-ink">Bundle request</p>
+            <p className="mt-1 text-[11.5px] leading-relaxed text-slate-500">
+              Several items in one request. Added and reviewed together, with every item still listed separately.
+            </p>
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

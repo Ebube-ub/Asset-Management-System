@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Info, Plus, Trash2, Users } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Button, Callout, Card, CardHeader, Field, Input, Select, Spinner, Textarea, cn, useToast } from '../components/ui';
-import { PRIORITY_HELP, PRIORITY_LABELS, type Priority } from '@shared/domain';
+import {
+  IMPACT_AREAS,
+  PRIORITY_HELP,
+  PRIORITY_LABELS,
+  type ImpactArea,
+  type Priority,
+} from '@shared/domain';
 
 type Allocation = { staffId: string; quantity: number };
 type Line = {
@@ -20,7 +26,9 @@ const EMPTY_LINE: Line = { assetTypeId: '', quantity: 1, recipientRoomId: '', al
 export function NewRequestPage() {
   const navigate = useNavigate();
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
   const editing = Boolean(id);
+  const bundleMode = !editing && searchParams.get('mode') === 'bundle';
   const { user, hasRole } = useAuth();
   const { push } = useToast();
   const qc = useQueryClient();
@@ -38,7 +46,8 @@ export function NewRequestPage() {
   const [priority, setPriority] = useState<Priority>('medium');
   const [priorityJustification, setPriorityJustification] = useState('');
   const [businessImpact, setBusinessImpact] = useState('');
-  const [lines, setLines] = useState<Line[]>([{ ...EMPTY_LINE }]);
+  const [impactArea, setImpactArea] = useState<'' | ImpactArea>('');
+  const [lines, setLines] = useState<Line[]>(bundleMode ? [{ ...EMPTY_LINE }, { ...EMPTY_LINE }] : [{ ...EMPTY_LINE }]);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const isAdmin = hasRole('administrator');
@@ -53,6 +62,7 @@ export function NewRequestPage() {
     setPriority((r.priority ?? 'medium') as Priority);
     setPriorityJustification(r.priorityJustification ?? '');
     setBusinessImpact(r.businessImpact ?? '');
+    setImpactArea((r.impactArea ?? '') as '' | ImpactArea);
     setGroupMode(!!r.isGroup);
     setLines(
       existing.data.lines.map((l: any) => ({
@@ -102,7 +112,8 @@ export function NewRequestPage() {
         justification: justification.trim(),
         priority,
         priorityJustification: needsPriorityDetail ? priorityJustification.trim() : null,
-        businessImpact: needsPriorityDetail ? businessImpact.trim() : null,
+        businessImpact: businessImpact.trim() || null,
+        impactArea: impactArea || null,
         lines: lines.map((l) => {
           const type = typeById.get(l.assetTypeId);
           const allocations = groupMode && type?.custodyKind === 'person' ? l.allocations.filter((a) => a.quantity > 0) : [];
@@ -146,6 +157,7 @@ export function NewRequestPage() {
       nextErrors.priorityJustification = 'Explain why this needs a higher priority.';
     if (needsPriorityDetail && !businessImpact.trim())
       nextErrors.businessImpact = 'Describe what is affected if this is delayed.';
+    if (needsPriorityDetail && !impactArea) nextErrors.impactArea = 'Choose what the delay affects.';
     if (lines.some((l) => !l.assetTypeId)) nextErrors.lines = 'Choose an item on every line.';
     if (!groupMode && lines.some((l) => Number(l.quantity) < 1)) nextErrors.lines = 'Quantity must be at least 1.';
     for (const line of lines) {
@@ -191,11 +203,15 @@ export function NewRequestPage() {
           >
             <ArrowLeft className="h-3 w-3" /> {editing ? 'Back to the request' : 'Back to requests'}
           </button>
-          <h1 className="text-[22px] font-bold tracking-tight text-ink">{editing ? 'Edit your request' : 'New request'}</h1>
+          <h1 className="text-[22px] font-bold tracking-tight text-ink">
+            {editing ? 'Edit your request' : bundleMode ? 'New bundle request' : 'New request'}
+          </h1>
           <p className="mt-1 max-w-2xl text-sm text-slate-500">
             {editing
               ? 'Make the changes your reviewer asked for, then resubmit. It picks up from the review stage it was returned from.'
-              : 'Tell us what you need and why. The request goes to your reviewer first, then to the stock check.'}
+              : bundleMode
+                ? 'One request covering several items. Add each item and quantity — the bundle is reviewed and approved as a whole, with every item still visible.'
+                : 'Tell us what you need and why. The request goes to your reviewer first, then to the stock check.'}
           </p>
         </div>
         <div className="flex gap-2">
@@ -395,6 +411,42 @@ export function NewRequestPage() {
           </Card>
 
           <Card>
+            <CardHeader
+              title="Impact"
+              subtitle="What happens if this is not provided? Reviewers see this next to the priority."
+            />
+            <div className="space-y-3 p-5">
+              <Field
+                label="What does this affect?"
+                error={errors.impactArea}
+                hint="Optional for Low and Medium; required for High and Critical."
+              >
+                <Select
+                  value={impactArea}
+                  onChange={(e) => setImpactArea(e.target.value as '' | ImpactArea)}
+                  aria-invalid={!!errors.impactArea}
+                >
+                  <option value="">Choose an area…</option>
+                  {Object.entries(IMPACT_AREAS).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Describe the impact" error={errors.businessImpact} hint="Plain language is best.">
+                <Textarea
+                  value={businessImpact}
+                  onChange={(e) => setBusinessImpact(e.target.value)}
+                  placeholder="For example: two people cannot take client calls until this is replaced."
+                  className="min-h-[80px]"
+                  aria-invalid={!!errors.businessImpact}
+                />
+              </Field>
+            </div>
+          </Card>
+
+          <Card>
             <CardHeader title="Why do you need it?" subtitle="A short, plain explanation is enough — this is what the reviewer reads." />
             <div className="p-5">
               <Field error={errors.justification} required>
@@ -468,6 +520,19 @@ export function NewRequestPage() {
                 >
                   <span className="flex items-center gap-2">
                     <input type="radio" name="priority" value={p} checked={priority === p} onChange={() => setPriority(p)} />
+                    <span
+                      aria-hidden
+                      className={cn(
+                        'h-2.5 w-2.5 rounded-full',
+                        p === 'critical'
+                          ? 'bg-red-700'
+                          : p === 'high'
+                            ? 'bg-red-400'
+                            : p === 'medium'
+                              ? 'bg-amber-400'
+                              : 'bg-emerald-500',
+                      )}
+                    />
                     <span className="text-[13px] font-semibold text-ink">{PRIORITY_LABELS[p]}</span>
                     {p === 'medium' ? (
                       <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-slate-500">
@@ -500,15 +565,9 @@ export function NewRequestPage() {
                       aria-invalid={!!errors.priorityJustification}
                     />
                   </Field>
-                  <Field label="What is the business impact?" required error={errors.businessImpact}>
-                    <Textarea
-                      value={businessImpact}
-                      onChange={(e) => setBusinessImpact(e.target.value)}
-                      placeholder="For example: client delivery slips past Friday and two people cannot work."
-                      className="min-h-[70px]"
-                      aria-invalid={!!errors.businessImpact}
-                    />
-                  </Field>
+                  <Callout tone="info" title="High and Critical also need the impact area and description above">
+                    Fill in the Impact card so reviewers can see what is affected.
+                  </Callout>
                 </div>
               ) : (
                 <p className="pt-1 text-[11px] leading-relaxed text-slate-400">

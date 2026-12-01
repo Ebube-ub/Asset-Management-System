@@ -109,6 +109,22 @@ export const PRIORITY_HELP: Record<Priority, { summary: string; when: string; re
 
 export const DEFAULT_PRIORITY: Priority = 'medium';
 
+/**
+ * The impact area a requester picks, so reviewers see what the need affects
+ * rather than only a free-text note. Stored on the request as a stable key.
+ */
+export const IMPACT_AREAS = {
+  operational: 'Operations and service delivery',
+  financial: 'Financial cost',
+  compliance: 'Compliance, security or legal',
+  people: 'People and productivity',
+  customer: 'Customer or client commitments',
+} as const;
+
+export type ImpactArea = keyof typeof IMPACT_AREAS;
+
+export const IMPACT_AREA_LABELS: Record<ImpactArea, string> = IMPACT_AREAS;
+
 export const PRIORITY_ORDER: Record<Priority, number> = {
   critical: 0,
   high: 1,
@@ -197,6 +213,7 @@ export const NAV_PERMISSIONS = {
   organisation: ['administrator'] as Role[],
   rooms: ['administrator'] as Role[],
   'asset-configuration': ['administrator'] as Role[],
+  vendors: ['stock_manager', 'financial_executive', 'administrator'] as Role[],
   reports: ['administrator', 'stock_manager', 'financial_executive', 'line_manager'] as Role[],
   settings: ['administrator'] as Role[],
 } satisfies Record<string, Role[] | '*'>;

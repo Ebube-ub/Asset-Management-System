@@ -2,9 +2,11 @@ import { z } from 'zod';
 import { one, query, withTransaction } from '../db/index.js';
 import { ApiError, parseBody } from '../lib/http.js';
 import type { CurrentUser } from '../lib/auth.js';
-import { addAssetHistory, addRequestHistory, iso, recomputeRequestStatus, uid } from '../lib/repo.js';
+import { addAssetHistory, addRequestHistory, iso, nextBundleRef, recomputeRequestStatus, uid } from '../lib/repo.js';
 import { emailsForRoles, emailsForStaff, mailBody, sendMail, appUrl } from '../lib/mailer.js';
 import { resolveReleaseAuthorization } from './assets.js';
+import { buildBundlePdf, type BundleDocumentLine } from '../lib/bundleDocument.js';
+import { ROLE_LABELS, type Role } from '../../shared/domain.js';
 
 const priorityOrder = `case r.priority when 'critical' then 0 when 'high' then 1 when 'medium' then 2 else 3 end`;
 
@@ -362,4 +364,283 @@ export async function stockLevels() {
   return {
     rows: rows.map((r) => ({ ...r, low: Number(r.available) === 0 && Number(r.demand) > 0 })),
   };
+}
+
+// ------------------------------------------------------------------
+// Bundle forwarding
+// ------------------------------------------------------------------
+
+function roleText(roles: string | null): string {
+  if (!roles) return 'Reviewer';
+  return roles
+    .split(',')
+    .map((r) => ROLE_LABELS[r.trim() as Role] ?? r.trim())
+    .join(', ');
+}
+
+/**
+ * The rows that make up a bundle, with the best known price for each line: the
+ * chosen quotation, then the recorded purchase, then nothing (shown as 0).
+ */
+async function bundleRows(lineIds: string[]) {
+  if (!lineIds.length) throw new ApiError(400, 'Choose at least one request item to bundle.');
+  const rows = await query<Record<string, unknown>>(
+    `select rl.id as "lineId", rl.quantity, r.id as "requestId", r.ref as "requestRef", r.status as "requestStatus",
+            at.name as "assetTypeName", coalesce(c.name, at.category) as "assetCategory",
+            (select count(*) from request_item ri where ri.request_line_id = rl.id and ri.status in ('requested','purchased'))::int as "openCount",
+            coalesce(
+              (select q.amount from quote_choice qc join quote q on q.id = qc.chosen_quote_id
+                where qc.request_line_id = rl.id),
+              (select p.cost from purchase p where p.request_line_id = rl.id order by p.recorded_at desc limit 1),
+              0
+            )::float8 as "costTotal"
+       from request_line rl
+       join request r on r.id = rl.request_id
+       join asset_type at on at.id = rl.asset_type_id
+       left join asset_category c on c.id = at.category_id
+      where rl.id = any($1::uuid[])
+      order by r.ref, at.name`,
+    [lineIds],
+  );
+  if (rows.length !== lineIds.length) throw new ApiError(400, 'One of the chosen items is no longer available.');
+  return rows.map((r) => {
+    const quantity = Number(r.quantity);
+    const costTotal = Number(r.costTotal);
+    const unitPrice = quantity ? Math.round((costTotal / quantity) * 100) / 100 : 0;
+    return {
+      lineId: String(r.lineId),
+      requestId: String(r.requestId),
+      requestRef: String(r.requestRef),
+      requestStatus: String(r.requestStatus),
+      assetTypeName: String(r.assetTypeName),
+      assetCategory: String(r.assetCategory ?? 'General'),
+      quantity,
+      openCount: Number(r.openCount),
+      unitPrice,
+      lineTotal: costTotal,
+    };
+  });
+}
+
+export async function bundlePreview(lineIds: string[]) {
+  const lines = await bundleRows(lineIds);
+  const blocking = lines.filter((l) => l.requestStatus !== 'in_progress' || l.openCount === 0);
+  return {
+    lines,
+    subtotal: Math.round(lines.reduce((sum, l) => sum + l.lineTotal, 0) * 100) / 100,
+    blocking: blocking.map((l) => l.requestRef),
+  };
+}
+
+const bundleForwardSchema = z.object({
+  lineIds: z.array(z.string().uuid()).min(1, 'Choose at least one request item.').max(50),
+  recipientId: z.string().uuid({ message: 'Choose who receives the bundle.' }),
+  operationalExpenses: z.coerce.number().min(0).max(10_000_000).default(0),
+  note: z.string().trim().max(1000).optional().nullable(),
+});
+
+/** Send several request lines to a lead as one reviewed, priced bundle. */
+export async function forwardBundle(user: CurrentUser, body: unknown) {
+  const input = parseBody(bundleForwardSchema, body);
+  const lines = await bundleRows([...new Set(input.lineIds)]);
+  const blocking = lines.filter((l) => l.requestStatus !== 'in_progress' || l.openCount === 0);
+  if (blocking.length) {
+    throw new ApiError(
+      400,
+      `Only items still being worked at the stock check can be bundled. Remove ${[...new Set(blocking.map((l) => l.requestRef))].join(', ')}.`,
+    );
+  }
+
+  const recipient = await one<{ id: string; name: string; email: string; left_at: string | null; roles: string | null }>(
+    `select s.id, s.name, s.email, s.left_at,
+            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr
+              where sr.staff_id = s.id and sr.role in ('team_lead','line_manager','administrator')) as roles
+       from staff s where s.id = $1`,
+    [input.recipientId],
+  );
+  if (!recipient) throw new ApiError(400, 'That recipient could not be found.');
+  if (recipient.left_at) throw new ApiError(400, 'That recipient has left the organisation.');
+  if (!recipient.roles) throw new ApiError(400, 'Choose a team lead, line manager or administrator.');
+
+  const sender = await one<{ name: string; email: string; roles: string | null }>(
+    `select s.name, s.email,
+            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr where sr.staff_id = s.id) as roles
+       from staff s where s.id = $1`,
+    [user.id],
+  );
+
+  const ref = await nextBundleRef();
+  const token = `BND-${new Date().getFullYear()}-${uid().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+  const id = uid();
+  const subtotal = Math.round(lines.reduce((sum, l) => sum + l.lineTotal, 0) * 100) / 100;
+  const operationalExpenses = Math.round(Number(input.operationalExpenses) * 100) / 100;
+  const total = Math.round((subtotal + operationalExpenses) * 100) / 100;
+
+  await withTransaction(async (tx) => {
+    await tx.query(
+      `insert into bundle_forward (id, ref, token, forwarded_by, recipient_id, note, operational_expenses, total)
+       values ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [id, ref, token, user.id, recipient.id, input.note ?? null, operationalExpenses, total],
+    );
+    for (const line of lines) {
+      await tx.query(
+        `insert into bundle_forward_line (id, bundle_id, line_id, quantity, unit_price, line_total)
+         values ($1,$2,$3,$4,$5,$6)`,
+        [uid(), id, line.lineId, line.quantity, line.unitPrice, line.lineTotal],
+      );
+    }
+  });
+
+  for (const requestId of [...new Set(lines.map((l) => l.requestId))]) {
+    await addRequestHistory({
+      requestId,
+      event: 'BundleForwarded',
+      byStaffId: user.id,
+      note:
+        `${ref} — ${lines.filter((l) => l.requestId === requestId).length} item line(s) forwarded to ` +
+        `${recipient.name} (${roleText(recipient.roles)}) as a stock bundle. Tracking ${token}.`,
+    });
+  }
+
+  const viewUrl = appUrl(`/stock?bundle=${id}`);
+  const documentLines: BundleDocumentLine[] = lines.map((l) => ({
+    requestRef: l.requestRef,
+    assetCategory: l.assetCategory,
+    assetTypeName: l.assetTypeName,
+    quantity: l.quantity,
+    unitPrice: l.unitPrice,
+    lineTotal: l.lineTotal,
+  }));
+  const pdf = await buildBundlePdf({
+    ref,
+    token,
+    createdAt: new Date(),
+    forwardedByName: sender?.name ?? user.name,
+    forwardedByRole: roleText(sender?.roles ?? user.roles.join(',')),
+    forwardedByEmail: sender?.email ?? '',
+    recipientName: recipient.name,
+    recipientRole: roleText(recipient.roles),
+    recipientEmail: recipient.email,
+    note: input.note ?? null,
+    operationalExpenses,
+    lines: documentLines,
+    viewUrl,
+  });
+
+  for (const to of await emailsForStaff([recipient.id])) {
+    void sendMail({
+      to,
+      subject: `${ref} — stock bundle from ${sender?.name ?? user.name}`,
+      body: mailBody([
+        `${sender?.name ?? user.name} forwarded a stock bundle containing ${lines.length} item line(s).`,
+        `Bundle reference: ${ref}`,
+        `Tracking reference: ${token}`,
+        `Bundle total: NGN ${total.toLocaleString()} (items ${subtotal.toLocaleString()} + operational expenses ${operationalExpenses.toLocaleString()}).`,
+        input.note ? `Note: ${input.note}` : '',
+        'The bundle document is attached. Sign in to review it in the system:',
+        viewUrl,
+      ]),
+      attachments: [{ filename: `${ref}-bundle.pdf`, content: pdf }],
+      dedupeKey: `bundle:${id}:sent:${recipient.id}`,
+    });
+  }
+
+  return getBundle(id);
+}
+
+export async function listBundles() {
+  const rows = await query<Record<string, unknown>>(
+    `select b.id, b.ref, b.token, b.total::float8 as total, b.operational_expenses::float8 as "operationalExpenses",
+            b.note, b.created_at as "createdAt",
+            fs.name as "forwardedByName", ts.name as "recipientName",
+            (select count(*) from bundle_forward_line l where l.bundle_id = b.id)::int as "lineCount"
+       from bundle_forward b
+       join staff fs on fs.id = b.forwarded_by
+       join staff ts on ts.id = b.recipient_id
+      order by b.created_at desc
+      limit 25`,
+  );
+  return { rows: rows.map((r) => ({ ...r, createdAt: iso(r.createdAt) })) };
+}
+
+export async function getBundle(bundleId: string) {
+  const bundle = await one<{
+    id: string;
+    ref: string;
+    token: string;
+    total: number;
+    operationalExpenses: number;
+    note: string | null;
+    createdAt: unknown;
+    forwardedByName: string;
+    forwardedByEmail: string;
+    forwardedByRoles: string | null;
+    recipientName: string;
+    recipientEmail: string;
+    recipientRoles: string | null;
+  }>(
+    `select b.id, b.ref, b.token, b.total::float8 as total, b.operational_expenses::float8 as "operationalExpenses",
+            b.note, b.created_at as "createdAt",
+            fs.name as "forwardedByName", fs.email as "forwardedByEmail",
+            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr where sr.staff_id = fs.id) as "forwardedByRoles",
+            ts.name as "recipientName", ts.email as "recipientEmail",
+            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr where sr.staff_id = ts.id) as "recipientRoles"
+       from bundle_forward b
+       join staff fs on fs.id = b.forwarded_by
+       join staff ts on ts.id = b.recipient_id
+      where b.id = $1`,
+    [bundleId],
+  );
+  if (!bundle) throw new ApiError(404, 'Bundle not found.');
+  const lines = await query<Record<string, unknown>>(
+    `select l.id, l.quantity, l.unit_price::float8 as "unitPrice", l.line_total::float8 as "lineTotal",
+            r.id as "requestId", r.ref as "requestRef",
+            at.name as "assetTypeName", coalesce(c.name, at.category) as "assetCategory"
+       from bundle_forward_line l
+       join request_line rl on rl.id = l.line_id
+       join request r on r.id = rl.request_id
+       join asset_type at on at.id = rl.asset_type_id
+       left join asset_category c on c.id = at.category_id
+      where l.bundle_id = $1
+      order by r.ref, at.name`,
+    [bundleId],
+  );
+  return {
+    bundle: {
+      ...bundle,
+      createdAt: iso(bundle.createdAt),
+      forwardedByRole: roleText(bundle.forwardedByRoles),
+      recipientRole: roleText(bundle.recipientRoles),
+    },
+    lines,
+  };
+}
+
+/** The generated PDF, rebuilt from the stored bundle so it can be re-downloaded. */
+export async function bundlePdf(bundleId: string): Promise<{ filename: string; buffer: Buffer }> {
+  const { bundle, lines } = await getBundle(bundleId);
+  const viewUrl = appUrl(`/stock?bundle=${bundleId}`);
+  const buffer = await buildBundlePdf({
+    ref: String(bundle.ref),
+    token: String(bundle.token),
+    createdAt: new Date(String(bundle.createdAt)),
+    forwardedByName: String(bundle.forwardedByName),
+    forwardedByRole: String(bundle.forwardedByRole),
+    forwardedByEmail: String(bundle.forwardedByEmail),
+    recipientName: String(bundle.recipientName),
+    recipientRole: String(bundle.recipientRole),
+    recipientEmail: String(bundle.recipientEmail),
+    note: (bundle.note as string | null) ?? null,
+    operationalExpenses: Number(bundle.operationalExpenses),
+    lines: lines.map((l) => ({
+      requestRef: String(l.requestRef),
+      assetCategory: String(l.assetCategory),
+      assetTypeName: String(l.assetTypeName),
+      quantity: Number(l.quantity),
+      unitPrice: Number(l.unitPrice),
+      lineTotal: Number(l.lineTotal),
+    })),
+    viewUrl,
+  });
+  return { filename: `${bundle.ref}-bundle.pdf`, buffer };
 }

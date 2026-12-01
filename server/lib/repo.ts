@@ -72,6 +72,12 @@ export async function nextRequestRef(): Promise<string> {
   return `REQ-${year}-${String(Number(row?.n ?? 1)).padStart(4, '0')}`;
 }
 
+export async function nextBundleRef(): Promise<string> {
+  const row = await one<{ n: string }>(`select nextval('bundle_ref_seq') as n`);
+  const year = new Date().getFullYear();
+  return `BND-${year}-${String(Number(row?.n ?? 1)).padStart(4, '0')}`;
+}
+
 export async function nextAssetRef(): Promise<string> {
   const row = await one<{ n: string }>(`select nextval('asset_ref_seq') as n`);
   return `AST-${String(Number(row?.n ?? 1)).padStart(5, '0')}`;

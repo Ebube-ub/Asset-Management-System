@@ -19,6 +19,7 @@ export const REPORT_CATALOGUE = [
   { key: 'assets-by-type', title: 'Assets by type', description: 'Stock levels across every asset type.', group: 'Assets' },
   { key: 'assets-by-location', title: 'Assets by location', description: 'What is held in each room.', group: 'Assets' },
   { key: 'assets-by-staff', title: 'Assets by staff member', description: 'Who holds what.', group: 'Assets' },
+  { key: 'request-register', title: 'Request register', description: 'Every request with its processor, priority, impact area and status.', group: 'Requests' },
   { key: 'requests-by-status', title: 'Requests by status', description: 'Request volume by lifecycle status.', group: 'Requests' },
   { key: 'requests-by-priority', title: 'Requests by priority', description: 'Request volume by priority.', group: 'Requests' },
   { key: 'financial-approvals', title: 'Financial approvals', description: 'Every financial decision with its amount.', group: 'Finance' },
@@ -183,6 +184,35 @@ export async function runReport(key: string): Promise<ReportDefinition> {
           { key: 'assets', label: 'Asset IDs' },
         ],
         rows,
+      );
+    }
+    case 'request-register': {
+      const rows = await query(
+        `select r.ref, r.priority, r.impact_area as "impactArea", r.status,
+                rb.name as "raisedBy", rf.name as "raisedFor",
+                coalesce(pr.name, 'Not assigned') as "processor",
+                (select string_agg(at.name, ', ') from request_line rl join asset_type at on at.id = rl.asset_type_id
+                  where rl.request_id = r.id) as "items",
+                to_char(r.raised_at,'YYYY-MM-DD') as "raised"
+           from request r
+           join staff rb on rb.id = r.raised_by
+           join staff rf on rf.id = r.raised_for
+           left join staff pr on pr.id = r.processor_id
+          order by r.raised_at desc`,
+      );
+      return simple(
+        [
+          { key: 'ref', label: 'Request' },
+          { key: 'priority', label: 'Priority', type: 'status' },
+          { key: 'impactArea', label: 'Impact area' },
+          { key: 'status', label: 'Status', type: 'status' },
+          { key: 'raisedBy', label: 'Raised by' },
+          { key: 'raisedFor', label: 'Raised for' },
+          { key: 'processor', label: 'Processor' },
+          { key: 'items', label: 'Items' },
+          { key: 'raised', label: 'Raised', type: 'date' },
+        ],
+        rows.map((r) => ({ ...r, priority: titleCase(r.priority), status: titleCase(r.status), impactArea: r.impactArea ? titleCase(r.impactArea) : '—' })),
       );
     }
     case 'requests-by-status': {

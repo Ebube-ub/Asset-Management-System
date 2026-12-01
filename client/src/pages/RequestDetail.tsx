@@ -6,13 +6,16 @@ import {
   ArrowRight,
   CheckCircle2,
   Circle,
+  Forward,
   History,
+  KeyRound,
   PackageSearch,
   PencilLine,
   Quote,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  UserCog,
   Users,
   XCircle,
 } from 'lucide-react';
@@ -36,7 +39,15 @@ import {
 } from '../components/ui';
 import { DecisionBadge, ItemStatusBadge, PriorityBadge, RequestStatusBadge } from '../components/badges';
 import { dateTime, naira, relativeTime, shortDate } from '../lib/format';
-import { HANDOVER_LABELS, PRIORITY_LABELS, ROLE_LABELS, scoreQuotes, type Role } from '@shared/domain';
+import {
+  HANDOVER_LABELS,
+  IMPACT_AREA_LABELS,
+  PRIORITY_LABELS,
+  ROLE_LABELS,
+  scoreQuotes,
+  type ImpactArea,
+  type Role,
+} from '@shared/domain';
 
 type ReviewAction = 'pass' | 'reject' | 'return';
 
@@ -55,6 +66,20 @@ export function RequestDetailPage() {
   const [newPriority, setNewPriority] = useState('');
   const [priorityJustification, setPriorityJustification] = useState('');
   const [businessImpact, setBusinessImpact] = useState('');
+  const [forwardOpen, setForwardOpen] = useState(false);
+  const [forwardTo, setForwardTo] = useState('');
+  const [forwardNote, setForwardNote] = useState('');
+
+  const processors = useQuery({
+    queryKey: ['processors'],
+    queryFn: () => api<any>('/processors'),
+    enabled: !!query.data?.access?.canAssignProcessor,
+  });
+  const forwardable = useQuery({
+    queryKey: ['forwardable', id],
+    queryFn: () => api<any>(`/requests/${id}/forwardable`),
+    enabled: forwardOpen,
+  });
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['request', id] });
@@ -76,6 +101,33 @@ export function RequestDetailPage() {
       );
       setReviewOpen(false);
       setNote('');
+      refresh();
+    },
+    onError: (e: Error) => push(e.message, 'error'),
+  });
+
+  const assignProcessor = useMutation({
+    mutationFn: (processorId: string) =>
+      api<any>(`/requests/${id}/processor`, { method: 'POST', body: { processorId: processorId || null } }),
+    onSuccess: () => {
+      push('Processor updated.', 'success');
+      refresh();
+    },
+    onError: (e: Error) => push(e.message, 'error'),
+  });
+
+  const forward = useMutation({
+    mutationFn: () =>
+      api<any>(`/requests/${id}/forward`, {
+        method: 'POST',
+        body: { toStaffId: forwardTo, note: forwardNote.trim() || null },
+      }),
+    onSuccess: (data: any) => {
+      const latest = data?.forwards?.[0];
+      push(latest?.token ? `Forwarded — tracking reference ${latest.token}.` : 'Request forwarded.', 'success');
+      setForwardOpen(false);
+      setForwardTo('');
+      setForwardNote('');
       refresh();
     },
     onError: (e: Error) => push(e.message, 'error'),
@@ -171,6 +223,15 @@ export function RequestDetailPage() {
                 </Button>
               </>
             ) : null}
+            {access?.canForward ? (
+              <Button
+                variant="outline"
+                onClick={() => setForwardOpen(true)}
+                icon={<Forward className="h-4 w-4" />}
+              >
+                Forward request
+              </Button>
+            ) : null}
             {hasRole('stock_manager') && items.some((i: any) => ['requested', 'purchased'].includes(i.status)) ? (
               <Button variant="outline" onClick={() => navigate('/stock')} icon={<PackageSearch className="h-4 w-4" />}>
                 Open stock check
@@ -250,6 +311,19 @@ export function RequestDetailPage() {
                 value={request.currentReviewerName ?? (pendingStage ? `${ROLE_LABELS[pendingStage.requiredRole as Role]} approval` : 'Nobody — with the stock check')}
               />
               <Summary label="Progress" value={`${issued} of ${itemCount} issued${onOrder ? `, ${onOrder} in progress` : ''}`} />
+              <Summary
+                label="Processor"
+                value={
+                  request.processorName
+                    ? `${request.processorName}${request.processorJobTitle ? ` · ${request.processorJobTitle}` : ''}`
+                    : 'Not assigned yet'
+                }
+                hint={
+                  request.processorAssignedAt
+                    ? `Assigned by ${request.processorAssignedByName ?? 'stock manager'} · ${shortDate(request.processorAssignedAt)}`
+                    : undefined
+                }
+              />
               {request.resubmittedAt ? (
                 <Summary label="Resubmitted" value={dateTime(request.resubmittedAt)} />
               ) : null}
@@ -261,8 +335,20 @@ export function RequestDetailPage() {
                 <div className="mt-3 rounded-xl bg-amber-50/70 p-3">
                   <p className="text-[11px] font-semibold text-amber-800">Why this priority</p>
                   <p className="mt-0.5 text-xs text-amber-900">{request.priorityJustification}</p>
-                  <p className="mt-2 text-[11px] font-semibold text-amber-800">Business impact</p>
-                  <p className="mt-0.5 text-xs text-amber-900">{request.businessImpact}</p>
+                </div>
+              ) : null}
+              {request.impactArea || request.businessImpact ? (
+                <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-[11px] font-semibold text-slate-700">Impact if this is delayed</p>
+                  {request.impactArea ? (
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      <span className="font-medium text-slate-700">Area: </span>
+                      {IMPACT_AREA_LABELS[request.impactArea as ImpactArea] ?? request.impactArea}
+                    </p>
+                  ) : null}
+                  {request.businessImpact ? (
+                    <p className="mt-0.5 text-xs text-slate-600">{request.businessImpact}</p>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -506,6 +592,90 @@ export function RequestDetailPage() {
 
         <div className="space-y-4">
           <Card>
+            <CardHeader
+              title="Processor"
+              subtitle="The person responsible for processing this request at the stock stage"
+              action={<UserCog className="h-4 w-4 text-slate-400" />}
+            />
+            <div className="space-y-3 p-5">
+              {request.processorName ? (
+                <div>
+                  <p className="text-[13px] font-semibold text-ink">{request.processorName}</p>
+                  <p className="text-[11px] text-slate-500">
+                    {request.processorJobTitle ?? 'Stock team'} · {request.processorEmail}
+                  </p>
+                  {request.processorAssignedAt ? (
+                    <p className="mt-0.5 text-[10.5px] text-slate-400">
+                      Assigned by {request.processorAssignedByName ?? 'a stock manager'} on{' '}
+                      {dateTime(request.processorAssignedAt)}
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">No processor has been assigned to this request yet.</p>
+              )}
+              {access?.canAssignProcessor ? (
+                <Field label={request.processorId ? 'Reassign processor' : 'Assign a processor'}>
+                  <Select
+                    value={request.processorId ?? ''}
+                    disabled={assignProcessor.isPending}
+                    onChange={(e) => assignProcessor.mutate(e.target.value)}
+                  >
+                    <option value="">Not assigned</option>
+                    {(processors.data?.rows ?? []).map((p: any) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                        {p.jobTitle ? ` — ${p.jobTitle}` : ''}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              ) : null}
+            </div>
+          </Card>
+
+          {query.data.forwards?.length ? (
+            <Card>
+              <CardHeader
+                title="Forwarding record"
+                subtitle="Each forward has its own tracking reference"
+                action={<KeyRound className="h-4 w-4 text-slate-400" />}
+              />
+              <div className="divide-y divide-slate-50">
+                {query.data.forwards.map((f: any) => (
+                  <div key={f.id} className="px-5 py-3 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold text-ink">
+                        {f.fromName} → {f.toName}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(f.token);
+                          push(`Copied ${f.token}.`, 'success');
+                        }}
+                        className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-700 hover:bg-slate-200"
+                        title="Copy tracking reference"
+                      >
+                        {f.token}
+                      </button>
+                    </div>
+                    <p className="mt-0.5 text-slate-500">
+                      {f.toJobTitle ? `${f.toJobTitle} · ` : ''}
+                      {String(f.toRoles ?? '')
+                        .split(',')
+                        .map((r) => ROLE_LABELS[r.trim() as Role] ?? r.trim())
+                        .join(', ')}
+                    </p>
+                    <p className="mt-0.5 text-slate-400">{dateTime(f.createdAt)}</p>
+                    {f.note ? <p className="mt-1 text-slate-600">“{f.note}”</p> : null}
+                  </div>
+                ))}
+              </div>
+            </Card>
+          ) : null}
+
+          <Card>
             <CardHeader title="Request history" subtitle="Every recorded event, newest first" />
             <div className="max-h-[520px] overflow-y-auto px-5 py-4">
               {history.length === 0 ? (
@@ -600,13 +770,16 @@ export function RequestDetailPage() {
       >
         <div className="space-y-3">
           <Field label="Priority">
-            <Select value={newPriority} onChange={(e) => setNewPriority(e.target.value)}>
-              {Object.entries(PRIORITY_LABELS).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </Select>
+            <div className="flex items-center gap-2">
+              <Select value={newPriority} onChange={(e) => setNewPriority(e.target.value)}>
+                {Object.entries(PRIORITY_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </Select>
+              <PriorityBadge priority={newPriority as any} />
+            </div>
           </Field>
           {(newPriority === 'high' || newPriority === 'critical') && newPriority !== request.priority ? (
             <>
@@ -659,6 +832,81 @@ export function RequestDetailPage() {
           ) : null}
         </div>
       </Modal>
+
+      <Modal
+        open={forwardOpen}
+        onClose={() => setForwardOpen(false)}
+        title="Forward this request"
+        description="Choose the next reviewer. They become the current reviewer, and the forward is recorded with a tracking reference."
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setForwardOpen(false)} disabled={forward.isPending}>
+              Cancel
+            </Button>
+            <Button
+              loading={forward.isPending}
+              disabled={!forwardTo}
+              onClick={() => forward.mutate()}
+              icon={<Forward className="h-4 w-4" />}
+            >
+              Forward request
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Field label="Next reviewer" required hint="Only team leads, line managers and administrators are listed.">
+            <Select value={forwardTo} onChange={(e) => setForwardTo(e.target.value)}>
+              <option value="">Choose a reviewer…</option>
+              {(forwardable.data?.rows ?? []).map((r: any) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                  {r.jobTitle ? ` — ${r.jobTitle}` : ''}
+                  {' · '}
+                  {String(r.reviewerRoles ?? '')
+                    .split(',')
+                    .map((role) => ROLE_LABELS[role.trim() as Role] ?? role.trim())
+                    .join(', ')}
+                  {r.isCurrent ? ' (current reviewer)' : ''}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          {forwardTo ? (
+            <Callout tone="info" title="Forwarding to">
+              {(() => {
+                const person = (forwardable.data?.rows ?? []).find((r: any) => r.id === forwardTo);
+                if (!person) return null;
+                return (
+                  <>
+                    <strong>{person.name}</strong>
+                    {person.jobTitle ? ` · ${person.jobTitle}` : ''}
+                    <br />
+                    {String(person.reviewerRoles ?? '')
+                      .split(',')
+                      .map((role) => ROLE_LABELS[role.trim() as Role] ?? role.trim())
+                      .join(', ')}
+                    <br />
+                    {person.email}
+                  </>
+                );
+              })()}
+            </Callout>
+          ) : null}
+          <Field label="Note (optional)" hint="Included in the email and the request history.">
+            <Textarea
+              value={forwardNote}
+              onChange={(e) => setForwardNote(e.target.value)}
+              placeholder="For example: please look at the specification before approving."
+              className="min-h-[70px]"
+            />
+          </Field>
+          <Callout tone="warning" title="A tracking reference is created">
+            The forward gets a unique reference (for example FWD-2026-AB12CD34) that appears here, in the request
+            history and in both emails. It does not expose internal notes or personal data.
+          </Callout>
+        </div>
+      </Modal>
     </div>
   );
 }
@@ -678,6 +926,10 @@ const EVENT_LABELS: Record<string, string> = {
   RequestPassedReview: 'Passed the review',
   RequestReturned: 'Returned for editing',
   RequestEdited: 'Request edited',
+  RequestForwarded: 'Request forwarded',
+  ProcessorAssigned: 'Processor assigned',
+  ProcessorCleared: 'Processor cleared',
+  BundleForwarded: 'Stock bundle forwarded',
   RequestResubmitted: 'Request resubmitted',
   ApprovalRequested: 'Approval requested',
   ApprovalPassed: 'Approval given',

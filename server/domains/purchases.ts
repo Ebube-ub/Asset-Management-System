@@ -4,6 +4,7 @@ import { ApiError, parseBody } from '../lib/http.js';
 import type { CurrentUser } from '../lib/auth.js';
 import { addRequestHistory, iso, nextAssetRef, recomputeRequestStatus, uid } from '../lib/repo.js';
 import { saveAttributeValues } from './assetconfig.js';
+import { requireActiveVendor } from './vendors.js';
 import { appUrl, emailsForRoles, emailsForStaff, mailBody, sendMail } from '../lib/mailer.js';
 
 export async function purchaseList() {
@@ -73,6 +74,7 @@ const unitSchema = z.object({
 
 export const purchaseSchema = z.object({
   lineId: z.string().uuid(),
+  vendorId: z.string().uuid().optional().nullable(),
   vendorName: z.string().trim().min(1, 'Enter the vendor name.'),
   cost: z.coerce.number().positive('The cost must be greater than zero.'),
   receiptUrl: z.string().max(500).optional().nullable(),
@@ -110,6 +112,8 @@ export async function recordPurchase(user: CurrentUser, body: unknown) {
   if (input.units && input.units.length > Number(line.approvedCount)) {
     throw new ApiError(400, 'More item details were supplied than there are approved items.');
   }
+  const vendor = input.vendorId ? await requireActiveVendor(input.vendorId) : null;
+  const vendorName = vendor?.name ?? input.vendorName;
   const choice = await one<{ chosen_quote_id: string }>(
     `select chosen_quote_id from quote_choice where request_line_id = $1`,
     [input.lineId],
@@ -120,13 +124,14 @@ export async function recordPurchase(user: CurrentUser, body: unknown) {
 
   await withTransaction(async (tx) => {
     await tx.query(
-      `insert into purchase (id, request_line_id, quote_id, vendor_name, cost, receipt_url, receipt_name, photo_url, recorded_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      `insert into purchase (id, request_line_id, quote_id, vendor_id, vendor_name, cost, receipt_url, receipt_name, photo_url, recorded_by)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
       [
         purchaseId,
         input.lineId,
         choice?.chosen_quote_id ?? null,
-        input.vendorName,
+        vendor?.id ?? null,
+        vendorName,
         input.cost,
         input.receiptUrl ?? null,
         input.receiptName ?? null,
@@ -157,7 +162,7 @@ export async function recordPurchase(user: CurrentUser, body: unknown) {
           purchaseId,
           item.id,
           user.id,
-          `Purchased from ${input.vendorName}.`,
+          `Purchased from ${vendorName}.`,
           unit?.photoUrl ?? input.photoUrl ?? null,
         ],
       );
@@ -165,7 +170,7 @@ export async function recordPurchase(user: CurrentUser, body: unknown) {
       await tx.query(
         `insert into asset_history (id, asset_id, event, by_staff_id, note)
          values ($1,$2,'AssetRegistered',$3,$4)`,
-        [uid(), assetId, user.id, `Purchased from ${input.vendorName} on ${line.ref}; entered the register.`],
+        [uid(), assetId, user.id, `Purchased from ${vendorName} on ${line.ref}; entered the register.`],
       );
       createdAssets.push(assetId);
       index += 1;
@@ -178,7 +183,7 @@ export async function recordPurchase(user: CurrentUser, body: unknown) {
     event: 'PurchaseRecorded',
     byStaffId: user.id,
     note:
-      `Purchase recorded — ${input.vendorName}, ₦${input.cost.toLocaleString()}. ` +
+      `Purchase recorded — ${vendorName}, ₦${input.cost.toLocaleString()}. ` +
       `${createdAssets.length} item(s) registered and ready to issue.` +
       (input.note ? ` ${input.note}` : ''),
   });
@@ -198,7 +203,7 @@ export async function recordPurchase(user: CurrentUser, body: unknown) {
       to,
       subject: `${line.ref} — purchased assets received and registered`,
       body: mailBody([
-        `${createdAssets.length} item(s) purchased from ${input.vendorName} were registered into stock on ${line.ref}.`,
+        `${createdAssets.length} item(s) purchased from ${vendorName} were registered into stock on ${line.ref}.`,
         'Serial numbers, photos and type-specific details can be completed in the asset register.',
         appUrl('/assets'),
       ]),

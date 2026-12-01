@@ -6,11 +6,14 @@ import {
   ArrowLeftRight,
   BadgeCheck,
   Building2,
+  Download,
   HandCoins,
   History,
   ImageIcon,
   PackageCheck,
   PencilLine,
+  Printer,
+  QrCode,
   ShieldOff,
   User,
   Undo2,
@@ -365,6 +368,61 @@ export function AssetDetailPage() {
         </div>
 
         <div className="space-y-4">
+          <Card>
+            <CardHeader
+              title="Asset QR code"
+              subtitle="Unique to this individual asset"
+              action={<QrCode className="h-4 w-4 text-slate-400" />}
+            />
+            <div className="flex flex-col items-center gap-3 p-5 text-center">
+              <img
+                src={`/api/assets/${asset.id}/qr.png`}
+                alt={`QR code for ${asset.ref}`}
+                className="h-40 w-40 rounded-xl border border-slate-200 bg-white p-2"
+              />
+              <p className="text-[13px] font-semibold text-ink">{asset.ref}</p>
+              <p className="text-[11px] leading-relaxed text-slate-500">
+                Each asset has its own code, so two items of the same type scan differently. Scanning opens this asset
+                record and asks the person to sign in; they only see what their role allows.
+              </p>
+              <div className="flex flex-wrap justify-center gap-2">
+                <a
+                  href={`/api/assets/${asset.id}/qr.png?download=1`}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-surface px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download PNG
+                </a>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  icon={<Printer className="h-3.5 w-3.5" />}
+                  onClick={() => {
+                    const label = window.open('', '_blank', 'width=460,height=560');
+                    if (!label) {
+                      push('Allow pop-ups to print the QR label.', 'error');
+                      return;
+                    }
+                    label.document.write(
+                      `<html><head><title>${asset.ref} QR label</title></head>` +
+                        '<body style="font-family:system-ui,sans-serif;text-align:center;padding:32px">' +
+                        `<img src="/api/assets/${asset.id}/qr.png" style="width:280px;height:280px" />` +
+                        `<h2 style="margin:8px 0 2px">${asset.ref}</h2>` +
+                        `<p style="margin:0;color:#475569">${asset.assetTypeName}</p>` +
+                        '<p style="margin:4px 0 0;color:#94a3b8;font-size:11px">I4nnova Asset Management</p>' +
+                        '</body></html>',
+                    );
+                    label.document.close();
+                    label.focus();
+                    label.print();
+                  }}
+                >
+                  Print label
+                </Button>
+              </div>
+            </div>
+          </Card>
+
           {activeDisposal ? (
             <Card>
               <CardHeader title="Disposal" subtitle={humanise(activeDisposal.status)} />
