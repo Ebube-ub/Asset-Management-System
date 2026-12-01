@@ -93,7 +93,9 @@ the browser. Setting `MAIL_TEST_TO` sends every notice to that one address, with
 subject and the real recipient in the first line — useful before a sender domain is verified,
 because Resend then only accepts the account owner's own address. The administrator's
 **Settings → Email delivery** card shows the active provider, the sender, the redirect and the
-last ten delivery attempts, and can send a test message through the same code notifications use. Notices cover: request submitted, received for
+last ten delivery attempts, and can send a test message through the same code notifications use. The administrator's **Settings → Email template** card sets a subject prefix and the opening
+and closing lines wrapped around every notice; each message keeps its own facts (references, totals and
+links), and an empty opening or closing is left out. Notices cover: request submitted, received for
 review, approved, rejected, returned, resubmitted; approval requested and given; financial decision;
 purchase recorded; asset issued, handed over, collected, returned; and stock levels changed.
 
@@ -172,8 +174,14 @@ dropped.
   sales and auctions).
 - Staff departure: blocked by direct reports, held assets or pending reviews; on departure records are
   preserved, sign-in is disabled, outstanding requests are cancelled and unissued items closed.
+- **Bundle Requests** — the stock manager writes the list of things to get (name, category, quantity,
+  unit price, note) and keeps it between bundles, so next time she edits the rows instead of writing
+  them again. Chosen list rows, plus any request lines still at the stock check, are forwarded to a team
+  lead or line manager as one PDF with a tracking reference; operational expenses are entered apart from
+  the item subtotal. Forwarded bundles keep a snapshot, so editing or removing a list row later does not
+  change what was already sent.
 - Settings: weights, parked review period, second approver, and whether a stock release must be
-authorised.
+  authorised.
 
 ## Acceptance scenarios (seeded)
 

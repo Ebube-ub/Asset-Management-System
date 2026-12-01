@@ -378,12 +378,36 @@ function roleText(roles: string | null): string {
     .join(', ');
 }
 
+type RequestBundleRow = {
+  lineId: string;
+  requestId: string;
+  requestRef: string;
+  requestStatus: string;
+  assetTypeName: string;
+  assetCategory: string;
+  quantity: number;
+  openCount: number;
+  unitPrice: number;
+  lineTotal: number;
+};
+
+type ItemBundleRow = {
+  itemId: string;
+  kind: 'item';
+  requestRef: string;
+  assetCategory: string;
+  assetTypeName: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+};
+
 /**
  * The rows that make up a bundle, with the best known price for each line: the
  * chosen quotation, then the recorded purchase, then nothing (shown as 0).
  */
-async function bundleRows(lineIds: string[]) {
-  if (!lineIds.length) throw new ApiError(400, 'Choose at least one request item to bundle.');
+async function bundleRows(lineIds: string[]): Promise<RequestBundleRow[]> {
+  if (!lineIds.length) return [];
   const rows = await query<Record<string, unknown>>(
     `select rl.id as "lineId", rl.quantity, r.id as "requestId", r.ref as "requestRef", r.status as "requestStatus",
             at.name as "assetTypeName", coalesce(c.name, at.category) as "assetCategory",
@@ -422,9 +446,125 @@ async function bundleRows(lineIds: string[]) {
   });
 }
 
-export async function bundlePreview(lineIds: string[]) {
-  const lines = await bundleRows(lineIds);
-  const blocking = lines.filter((l) => l.requestStatus !== 'in_progress' || l.openCount === 0);
+/**
+ * The stock manager's own list of things to get. It is kept between bundles, so
+ * next month's list starts from last month's and is edited rather than retyped.
+ */
+export async function listBundleItems() {
+  const rows = await query<Record<string, unknown>>(
+    `select i.id, i.name, coalesce(i.category, '') as category,
+            i.unit_price::float8 as "unitPrice", i.quantity, i.note,
+            i.created_at as "createdAt", i.updated_at as "updatedAt",
+            s.name as "addedByName"
+       from bundle_item i
+       left join staff s on s.id = i.created_by
+      order by lower(coalesce(i.category, '')), lower(i.name)`,
+  );
+  return { rows: rows.map((r) => ({ ...r, createdAt: iso(r.createdAt), updatedAt: iso(r.updatedAt) })) };
+}
+
+const bundleItemSchema = z.object({
+  name: z.string().trim().min(2, 'Name the item (at least 2 characters).').max(160),
+  category: z.string().trim().max(80).optional().nullable(),
+  quantity: z.coerce.number().int().min(1, 'Quantity must be at least 1.').max(999),
+  unitPrice: z.coerce.number().min(0).max(100_000_000).default(0),
+  note: z.string().trim().max(300).optional().nullable(),
+});
+
+function isDuplicateItem(error: unknown): boolean {
+  return error instanceof Error && /duplicate key|unique/i.test(error.message);
+}
+
+/** Add one written item to the list. */
+export async function createBundleItem(user: CurrentUser, body: unknown) {
+  const input = parseBody(bundleItemSchema, body);
+  try {
+    await query(
+      `insert into bundle_item (id, name, category, unit_price, quantity, note, created_by)
+       values ($1,$2,$3,$4,$5,$6,$7)`,
+      [uid(), input.name, input.category || null, input.unitPrice, input.quantity, input.note || null, user.id],
+    );
+  } catch (error) {
+    if (isDuplicateItem(error)) {
+      throw new ApiError(400, `"${input.name}" is already on the list — edit that row instead of adding it twice.`);
+    }
+    throw error;
+  }
+  return listBundleItems();
+}
+
+/** Edit the quantity or price of an item already written, or rename it. */
+export async function updateBundleItem(itemId: string, body: unknown) {
+  const input = parseBody(bundleItemSchema.partial(), body);
+  const existing = await one<{ id: string }>(`select id from bundle_item where id = $1`, [itemId]);
+  if (!existing) throw new ApiError(404, 'That list item no longer exists.');
+
+  const fields: string[] = [];
+  const values: unknown[] = [itemId];
+  const set = (column: string, value: unknown) => {
+    values.push(value);
+    fields.push(`${column} = $${values.length}`);
+  };
+  if (input.name !== undefined) set('name', input.name);
+  if (input.category !== undefined) set('category', input.category || null);
+  if (input.quantity !== undefined) set('quantity', input.quantity);
+  if (input.unitPrice !== undefined) set('unit_price', input.unitPrice);
+  if (input.note !== undefined) set('note', input.note || null);
+  if (!fields.length) return listBundleItems();
+
+  try {
+    await query(`update bundle_item set ${fields.join(', ')}, updated_at = now() where id = $1`, values);
+  } catch (error) {
+    if (isDuplicateItem(error)) {
+      throw new ApiError(400, `Another list item is already called "${input.name}".`);
+    }
+    throw error;
+  }
+  return listBundleItems();
+}
+
+/** Take an item off the list. Bundles already forwarded keep their own copy. */
+export async function deleteBundleItem(itemId: string) {
+  const rows = await query<{ id: string }>(`delete from bundle_item where id = $1 returning id`, [itemId]);
+  if (!rows.length) throw new ApiError(404, 'That list item no longer exists.');
+  return listBundleItems();
+}
+
+/** Chosen list items, priced from what is written on them right now. */
+async function bundleItemRows(itemIds: string[]): Promise<ItemBundleRow[]> {
+  if (!itemIds.length) return [];
+  const rows = await query<Record<string, unknown>>(
+    `select id, name, coalesce(category, 'Purchase list') as category, quantity,
+            unit_price::float8 as "unitPrice"
+       from bundle_item
+      where id = any($1::uuid[])
+      order by lower(name)`,
+    [itemIds],
+  );
+  if (rows.length !== new Set(itemIds).size) {
+    throw new ApiError(400, 'One of the chosen list items no longer exists. Refresh the page and try again.');
+  }
+  return rows.map((r) => {
+    const quantity = Number(r.quantity);
+    const unitPrice = Number(r.unitPrice);
+    return {
+      itemId: String(r.id),
+      kind: 'item' as const,
+      requestRef: '—',
+      assetCategory: String(r.category),
+      assetTypeName: String(r.name),
+      quantity,
+      unitPrice,
+      lineTotal: Math.round(quantity * unitPrice * 100) / 100,
+    };
+  });
+}
+
+export async function bundlePreview(lineIds: string[], itemIds: string[] = []) {
+  const requestLines = await bundleRows(lineIds);
+  const items = await bundleItemRows(itemIds);
+  const blocking = requestLines.filter((l) => l.requestStatus !== 'in_progress' || l.openCount === 0);
+  const lines = [...requestLines.map((l) => ({ ...l, kind: 'request' as const })), ...items];
   return {
     lines,
     subtotal: Math.round(lines.reduce((sum, l) => sum + l.lineTotal, 0) * 100) / 100,
@@ -432,18 +572,26 @@ export async function bundlePreview(lineIds: string[]) {
   };
 }
 
-const bundleForwardSchema = z.object({
-  lineIds: z.array(z.string().uuid()).min(1, 'Choose at least one request item.').max(50),
-  recipientId: z.string().uuid({ message: 'Choose who receives the bundle.' }),
-  operationalExpenses: z.coerce.number().min(0).max(10_000_000).default(0),
-  note: z.string().trim().max(1000).optional().nullable(),
-});
+const bundleForwardSchema = z
+  .object({
+    lineIds: z.array(z.string().uuid()).max(50).default([]),
+    itemIds: z.array(z.string().uuid()).max(50).default([]),
+    recipientId: z.string().uuid({ message: 'Choose who receives the bundle.' }),
+    operationalExpenses: z.coerce.number().min(0).max(10_000_000).default(0),
+    note: z.string().trim().max(1000).optional().nullable(),
+  })
+  .refine((value) => value.lineIds.length + value.itemIds.length > 0, {
+    message: 'Add at least one request line or list item to the bundle.',
+    path: ['lineIds'],
+  });
 
 /** Send several request lines to a lead as one reviewed, priced bundle. */
 export async function forwardBundle(user: CurrentUser, body: unknown) {
   const input = parseBody(bundleForwardSchema, body);
-  const lines = await bundleRows([...new Set(input.lineIds)]);
-  const blocking = lines.filter((l) => l.requestStatus !== 'in_progress' || l.openCount === 0);
+  const requestLines = await bundleRows([...new Set(input.lineIds)]);
+  const itemLines = await bundleItemRows([...new Set(input.itemIds)]);
+  const lines = [...requestLines, ...itemLines];
+  const blocking = requestLines.filter((l) => l.requestStatus !== 'in_progress' || l.openCount === 0);
   if (blocking.length) {
     throw new ApiError(
       400,
@@ -482,22 +630,29 @@ export async function forwardBundle(user: CurrentUser, body: unknown) {
        values ($1,$2,$3,$4,$5,$6,$7,$8)`,
       [id, ref, token, user.id, recipient.id, input.note ?? null, operationalExpenses, total],
     );
-    for (const line of lines) {
+    for (const line of requestLines) {
       await tx.query(
         `insert into bundle_forward_line (id, bundle_id, line_id, quantity, unit_price, line_total)
          values ($1,$2,$3,$4,$5,$6)`,
         [uid(), id, line.lineId, line.quantity, line.unitPrice, line.lineTotal],
       );
     }
+    for (const item of itemLines) {
+      await tx.query(
+        `insert into bundle_forward_item (id, bundle_id, name, category, quantity, unit_price, line_total)
+         values ($1,$2,$3,$4,$5,$6,$7)`,
+        [uid(), id, item.assetTypeName, item.assetCategory, item.quantity, item.unitPrice, item.lineTotal],
+      );
+    }
   });
 
-  for (const requestId of [...new Set(lines.map((l) => l.requestId))]) {
+  for (const requestId of [...new Set(requestLines.map((l) => l.requestId))]) {
     await addRequestHistory({
       requestId,
       event: 'BundleForwarded',
       byStaffId: user.id,
       note:
-        `${ref} — ${lines.filter((l) => l.requestId === requestId).length} item line(s) forwarded to ` +
+        `${ref} — ${requestLines.filter((l) => l.requestId === requestId).length} item line(s) forwarded to ` +
         `${recipient.name} (${roleText(recipient.roles)}) as a stock bundle. Tracking ${token}.`,
     });
   }
@@ -532,7 +687,8 @@ export async function forwardBundle(user: CurrentUser, body: unknown) {
       to,
       subject: `${ref} — stock bundle from ${sender?.name ?? user.name}`,
       body: mailBody([
-        `${sender?.name ?? user.name} forwarded a stock bundle containing ${lines.length} item line(s).`,
+        `${sender?.name ?? user.name} forwarded a bundle with ${lines.length} line(s): ` +
+          `${requestLines.length} from requests and ${itemLines.length} from the purchase list.`,
         `Bundle reference: ${ref}`,
         `Tracking reference: ${token}`,
         `Bundle total: NGN ${total.toLocaleString()} (items ${subtotal.toLocaleString()} + operational expenses ${operationalExpenses.toLocaleString()}).`,
@@ -553,7 +709,8 @@ export async function listBundles() {
     `select b.id, b.ref, b.token, b.total::float8 as total, b.operational_expenses::float8 as "operationalExpenses",
             b.note, b.created_at as "createdAt",
             fs.name as "forwardedByName", ts.name as "recipientName",
-            (select count(*) from bundle_forward_line l where l.bundle_id = b.id)::int as "lineCount"
+            ((select count(*) from bundle_forward_line l where l.bundle_id = b.id)
+             + (select count(*) from bundle_forward_item i where i.bundle_id = b.id))::int as "lineCount"
        from bundle_forward b
        join staff fs on fs.id = b.forwarded_by
        join staff ts on ts.id = b.recipient_id
@@ -592,7 +749,7 @@ export async function getBundle(bundleId: string) {
     [bundleId],
   );
   if (!bundle) throw new ApiError(404, 'Bundle not found.');
-  const lines = await query<Record<string, unknown>>(
+  const requestLines = await query<Record<string, unknown>>(
     `select l.id, l.quantity, l.unit_price::float8 as "unitPrice", l.line_total::float8 as "lineTotal",
             r.id as "requestId", r.ref as "requestRef",
             at.name as "assetTypeName", coalesce(c.name, at.category) as "assetCategory"
@@ -605,6 +762,15 @@ export async function getBundle(bundleId: string) {
       order by r.ref, at.name`,
     [bundleId],
   );
+  const itemLines = await query<Record<string, unknown>>(
+    `select i.id, i.quantity, i.unit_price::float8 as "unitPrice", i.line_total::float8 as "lineTotal",
+            '—'::text as "requestRef", i.name as "assetTypeName",
+            coalesce(i.category, 'Purchase list') as "assetCategory"
+       from bundle_forward_item i
+      where i.bundle_id = $1
+      order by lower(i.name)`,
+    [bundleId],
+  );
   return {
     bundle: {
       ...bundle,
@@ -612,7 +778,28 @@ export async function getBundle(bundleId: string) {
       forwardedByRole: roleText(bundle.forwardedByRoles),
       recipientRole: roleText(bundle.recipientRoles),
     },
-    lines,
+    lines: [
+      ...requestLines.map((l) => ({
+        id: String(l.id),
+        kind: 'request' as const,
+        requestRef: String(l.requestRef),
+        assetCategory: String(l.assetCategory),
+        assetTypeName: String(l.assetTypeName),
+        quantity: Number(l.quantity),
+        unitPrice: Number(l.unitPrice),
+        lineTotal: Number(l.lineTotal),
+      })),
+      ...itemLines.map((l) => ({
+        id: String(l.id),
+        kind: 'item' as const,
+        requestRef: String(l.requestRef),
+        assetCategory: String(l.assetCategory),
+        assetTypeName: String(l.assetTypeName),
+        quantity: Number(l.quantity),
+        unitPrice: Number(l.unitPrice),
+        lineTotal: Number(l.lineTotal),
+      })),
+    ],
   };
 }
 

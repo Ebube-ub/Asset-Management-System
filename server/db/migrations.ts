@@ -303,6 +303,36 @@ const migrations: Migration[] = [
       create index if not exists bundle_forward_line_bundle_idx on bundle_forward_line(bundle_id);
     `,
   },
+  {
+    // The stock manager writes her own list of things to get, so the next bundle
+    // starts from what was written last time instead of from approved requests
+    // only. A forwarded bundle keeps a snapshot of the rows it carried.
+    id: '2026-12-01-bundle-item-list',
+    sql: `
+      create table if not exists bundle_item (
+        id uuid primary key,
+        name text not null,
+        category text,
+        unit_price numeric(14,2) not null default 0,
+        quantity integer not null default 1,
+        note text,
+        created_by uuid references staff(id),
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      );
+      create unique index if not exists bundle_item_name_key on bundle_item (lower(name));
+      create table if not exists bundle_forward_item (
+        id uuid primary key,
+        bundle_id uuid not null references bundle_forward(id) on delete cascade,
+        name text not null,
+        category text,
+        quantity integer not null,
+        unit_price numeric(14,2) not null default 0,
+        line_total numeric(14,2) not null default 0
+      );
+      create index if not exists bundle_forward_item_bundle_idx on bundle_forward_item(bundle_id);
+    `,
+  },
 ];
 
 export async function applyMigrations(): Promise<string[]> {

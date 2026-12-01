@@ -5,7 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { one, query } from './db/index.js';
 import { ApiError, asyncHandler, parseBody } from './lib/http.js';
-import { appUrl, mailBody, mailStatus, sendMail } from './lib/mailer.js';
+import { appUrl, mailBody, mailStatus, mailTemplate, sendMail } from './lib/mailer.js';
 import {
   createSession,
   destroySession,
@@ -38,9 +38,13 @@ import {
   bundlePdf,
   bundlePreview,
   closeItem,
+  createBundleItem,
+  deleteBundleItem,
+  updateBundleItem,
   forwardBundle,
   getBundle,
   issueItems,
+  listBundleItems,
   listBundles,
   requoteItem,
   sendToQuotations,
@@ -495,8 +499,14 @@ api.post(
   '/stock/bundles/preview',
   requireRoles('stock_manager', 'administrator'),
   asyncHandler(async (req, res) => {
-    const body = parseBody(z.object({ lineIds: z.array(z.string().uuid()).min(1).max(50) }), req.body);
-    res.json(await bundlePreview(body.lineIds));
+    const body = parseBody(
+      z.object({
+        lineIds: z.array(z.string().uuid()).max(50).default([]),
+        itemIds: z.array(z.string().uuid()).max(50).default([]),
+      }),
+      req.body ?? {},
+    );
+    res.json(await bundlePreview(body.lineIds ?? [], body.itemIds ?? []));
   }),
 );
 
@@ -532,6 +542,39 @@ api.get(
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(buffer);
+  }),
+);
+
+// The list of things to get: written by the stock manager, kept between bundles.
+api.get(
+  '/stock/bundle-items',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (_req, res) => {
+    res.json(await listBundleItems());
+  }),
+);
+
+api.post(
+  '/stock/bundle-items',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (req, res) => {
+    res.status(201).json(await createBundleItem(req.user!, req.body));
+  }),
+);
+
+api.patch(
+  '/stock/bundle-items/:id',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (req, res) => {
+    res.json(await updateBundleItem(req.params.id, req.body));
+  }),
+);
+
+api.delete(
+  '/stock/bundle-items/:id',
+  requireRoles('stock_manager', 'administrator'),
+  asyncHandler(async (req, res) => {
+    res.json(await deleteBundleItem(req.params.id));
   }),
 );
 
@@ -994,7 +1037,7 @@ api.get(
     const approvers = await query(
       `select id, name, email, job_title as "jobTitle" from staff where left_at is null order by name`,
     );
-    res.json({ ...settings, weightsHistory: history, staff: approvers });
+    res.json({ ...settings, mailTemplate: await mailTemplate(), weightsHistory: history, staff: approvers });
   }),
 );
 
@@ -1015,6 +1058,9 @@ api.put(
         parkedReviewDays: z.coerce.number().int().min(1).max(90).optional(),
         secondApproverId: z.string().uuid().nullable().optional(),
         stockReleaseAuthorization: z.enum(['required', 'not_required']).optional(),
+        mailSubjectPrefix: z.string().trim().max(120).optional(),
+        mailIntro: z.string().trim().max(2000).optional(),
+        mailFooter: z.string().trim().max(2000).optional(),
       }),
       req.body,
     );
@@ -1051,6 +1097,9 @@ api.put(
     if (input.stockReleaseAuthorization !== undefined) {
       await setSetting('stock_release_authorization', input.stockReleaseAuthorization);
     }
+    if (input.mailSubjectPrefix !== undefined) await setSetting('mail_subject_prefix', input.mailSubjectPrefix);
+    if (input.mailIntro !== undefined) await setSetting('mail_intro', input.mailIntro);
+    if (input.mailFooter !== undefined) await setSetting('mail_footer', input.mailFooter);
     if (input.secondApproverId !== undefined) {
       if (input.secondApproverId === req.user!.id) {
         throw new ApiError(400, 'Choose someone other than yourself as the second approver.');

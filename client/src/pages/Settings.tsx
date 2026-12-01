@@ -16,6 +16,7 @@ import {
   Spinner,
   Table,
   Td,
+  Textarea,
   Th,
   useToast,
 } from '../components/ui';
@@ -45,12 +46,21 @@ export function SettingsPage() {
   const [weights, setWeights] = useState({ price: 40, quality: 30, delivery: 15, warranty: 15 });
   const [days, setDays] = useState('7');
   const [approver, setApprover] = useState('');
+  const [template, setTemplate] = useState({ subjectPrefix: '', intro: '', footer: '' });
 
   useEffect(() => {
     if (query.data) {
       setWeights(query.data.weights);
       setDays(String(query.data.parkedReviewDays));
       setApprover(query.data.secondApproverId ?? '');
+      const saved = query.data.mailTemplate;
+      if (saved) {
+        setTemplate({
+          subjectPrefix: saved.subjectPrefix ?? '',
+          intro: saved.intro ?? '',
+          footer: saved.footer ?? '',
+        });
+      }
     }
   }, [query.data]);
 
@@ -96,7 +106,8 @@ export function SettingsPage() {
       <div>
         <h1 className="text-[22px] font-bold tracking-tight text-ink">Settings</h1>
         <p className="mt-1 text-sm text-slate-500">
-          Configure quotation scoring, the parked-item review period and the second financial approver.
+          Configure quotation scoring, the parked-item review period, the second financial approver and the wording of
+          outgoing email.
         </p>
       </div>
 
@@ -290,6 +301,78 @@ export function SettingsPage() {
             </tbody>
           </Table>
         )}
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Email template"
+          subtitle="The wording wrapped around every notification the system sends"
+          action={<Badge className="bg-brand-50 text-brand-600 ring-brand-200">Applies to all mail</Badge>}
+        />
+        <div className="space-y-4 p-5">
+          <Field label="Subject prefix" hint="Added in front of every subject line. Leave it empty to change nothing.">
+            <Input
+              value={template.subjectPrefix}
+              placeholder="[I4nnova] "
+              onChange={(e) => setTemplate({ ...template, subjectPrefix: e.target.value })}
+            />
+          </Field>
+          <Field
+            label="Opening lines"
+            hint="The first block of every message — the organisation name, or a greeting to the reader."
+          >
+            <Textarea
+              rows={3}
+              value={template.intro}
+              onChange={(e) => setTemplate({ ...template, intro: e.target.value })}
+            />
+          </Field>
+          <Field
+            label="Closing lines"
+            hint="The last block of every message — sign-off, contact details or a confidentiality note."
+          >
+            <Textarea
+              rows={3}
+              value={template.footer}
+              onChange={(e) => setTemplate({ ...template, footer: e.target.value })}
+            />
+          </Field>
+          <div className="rounded-xl bg-slate-50 p-3 text-[11px] text-slate-600">
+            <p className="font-semibold text-ink">Subject line as it will be sent</p>
+            <p className="mt-1 break-words font-mono">{template.subjectPrefix}REQ-2026-0001 — request submitted</p>
+            <p className="mt-2 text-slate-500">
+              The body of each message keeps its own facts — the request reference, totals and links. Only the opening and
+              closing above are replaced, and an empty one is left out completely.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              loading={save.isPending}
+              onClick={() =>
+                save.mutate({
+                  mailSubjectPrefix: template.subjectPrefix,
+                  mailIntro: template.intro,
+                  mailFooter: template.footer,
+                })
+              }
+              icon={<Save className="h-4 w-4" />}
+            >
+              Save template
+            </Button>
+            <Button
+              variant="outline"
+              loading={sendTest.isPending}
+              disabled={!email.data?.provider}
+              onClick={() => sendTest.mutate()}
+              icon={<Mail className="h-4 w-4" />}
+            >
+              Send a test with this wording
+            </Button>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Save first, then the test uses the saved wording. It goes to the address shown under Email delivery below.
+          </p>
+        </div>
       </Card>
 
       <Card>

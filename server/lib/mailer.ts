@@ -1,5 +1,5 @@
 import { query } from '../db/index.js';
-import { uid } from './repo.js';
+import { getSetting, uid } from './repo.js';
 
 /**
  * Transactional email without a vendor lock-in or a new dependency.
@@ -73,6 +73,42 @@ export function mailConfigured(): boolean {
   return Boolean(process.env.RESEND_API_KEY || process.env.MAIL_WEBHOOK_URL);
 }
 
+/**
+ * The wording every notice is wrapped in. An administrator edits these three
+ * pieces in Settings, so the greeting and footer are not hard-coded in the code.
+ */
+export type MailTemplate = {
+  /** Added in front of every subject line, e.g. "[I4nnova] ". */
+  subjectPrefix: string;
+  /** The opening block of the message. */
+  intro: string;
+  /** The closing block of the message. */
+  footer: string;
+};
+
+export const DEFAULT_MAIL_TEMPLATE: MailTemplate = {
+  subjectPrefix: '',
+  intro: 'I4nnova Asset Management',
+  footer: 'This is an automated message from the asset management system.',
+};
+
+export async function mailTemplate(): Promise<MailTemplate> {
+  const [subjectPrefix, intro, footer] = await Promise.all([
+    getSetting('mail_subject_prefix', DEFAULT_MAIL_TEMPLATE.subjectPrefix),
+    getSetting('mail_intro', DEFAULT_MAIL_TEMPLATE.intro),
+    getSetting('mail_footer', DEFAULT_MAIL_TEMPLATE.footer),
+  ]);
+  return { subjectPrefix, intro, footer };
+}
+
+/** Put the administrator's wording around one message. */
+export function applyTemplate(template: MailTemplate, subject: string, body: string): { subject: string; body: string } {
+  const prefix = template.subjectPrefix.trim();
+  const parts = [template.intro.trim(), body.trim(), template.footer.trim()].filter(Boolean);
+  // The stored prefix is trimmed, so one space keeps "[I4nnova]" and a subject apart.
+  return { subject: prefix ? `${prefix} ${subject}` : subject, body: parts.join('\n\n') };
+}
+
 export async function sendMail(input: MailInput): Promise<MailResult> {
   if (!isEmail(input.to)) return 'invalid';
 
@@ -82,10 +118,19 @@ export async function sendMail(input: MailInput): Promise<MailResult> {
   const testTo = testRecipient();
   if (testTo && !isEmail(testTo)) return 'invalid';
   const recipient = testTo ?? input.to;
-  const subject = testTo ? `[test] ${input.subject}` : input.subject;
+
+  // One edit in Settings changes the greeting and closing of every notice.
+  let template = DEFAULT_MAIL_TEMPLATE;
+  try {
+    template = await mailTemplate();
+  } catch (error) {
+    console.error('[mail] could not read the email template, using the default wording', error);
+  }
+  const composed = applyTemplate(template, input.subject, input.body);
+  const subject = testTo ? `[test] ${composed.subject}` : composed.subject;
   const body = testTo
-    ? `Test mode: this message was addressed to ${input.to} and redirected to ${testTo}.\n\n${input.body}`
-    : input.body;
+    ? `Test mode: this message was addressed to ${input.to} and redirected to ${testTo}.\n\n${composed.body}`
+    : composed.body;
 
   const id = uid();
   let inserted: { id: string }[];
@@ -227,7 +272,11 @@ export async function emailsForRoles(roles: string[]): Promise<string[]> {
   return rows.map((r) => r.email);
 }
 
-/** Human-readable block used by every notice. */
+/**
+ * The lines that make up a notice. The greeting and closing are added by
+ * sendMail from the template the administrator edited, so they are not repeated
+ * in each message.
+ */
 export function mailBody(lines: string[]): string {
-  return `I4nnova Asset Management\n\n${lines.filter(Boolean).join('\n')}\n\nThis is an automated message from the asset management system.`;
+  return lines.filter(Boolean).join('\n');
 }
