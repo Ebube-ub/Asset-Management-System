@@ -190,14 +190,12 @@ export async function runReport(key: string): Promise<ReportDefinition> {
       const rows = await query(
         `select r.ref, r.priority, r.impact_area as "impactArea", r.status,
                 rb.name as "raisedBy", rf.name as "raisedFor",
-                coalesce(pr.name, 'Not assigned') as "processor",
                 (select string_agg(at.name, ', ') from request_line rl join asset_type at on at.id = rl.asset_type_id
                   where rl.request_id = r.id) as "items",
                 to_char(r.raised_at,'YYYY-MM-DD') as "raised"
            from request r
            join staff rb on rb.id = r.raised_by
            join staff rf on rf.id = r.raised_for
-           left join staff pr on pr.id = r.processor_id
           order by r.raised_at desc`,
       );
       return simple(
@@ -208,7 +206,6 @@ export async function runReport(key: string): Promise<ReportDefinition> {
           { key: 'status', label: 'Status', type: 'status' },
           { key: 'raisedBy', label: 'Raised by' },
           { key: 'raisedFor', label: 'Raised for' },
-          { key: 'processor', label: 'Processor' },
           { key: 'items', label: 'Items' },
           { key: 'raised', label: 'Raised', type: 'date' },
         ],

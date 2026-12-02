@@ -19,7 +19,6 @@ import {
 import { activeWeights, getSettings, setSetting, uid } from './lib/repo.js';
 import {
   approvalsQueue,
-  assignProcessor,
   createRequest,
   createRequestSchema,
   editRequestSchema,
@@ -27,7 +26,6 @@ import {
   forwardableReviewers,
   getRequest,
   listRequests,
-  processorCandidates,
   resubmitRequest,
   reviewerDirectory,
   reviewRequest,
@@ -352,23 +350,6 @@ api.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     res.json(await approvalsQueue(req.user!));
-  }),
-);
-
-// The processor is the stock-side owner of a request after it clears review.
-api.get(
-  '/processors',
-  requireRoles('stock_manager', 'administrator'),
-  asyncHandler(async (_req, res) => {
-    res.json(await processorCandidates());
-  }),
-);
-
-api.post(
-  '/requests/:id/processor',
-  requireRoles('stock_manager', 'administrator'),
-  asyncHandler(async (req, res) => {
-    res.json(await assignProcessor(req.user!, req.params.id, req.body));
   }),
 );
 

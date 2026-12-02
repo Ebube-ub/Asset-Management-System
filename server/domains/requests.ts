@@ -38,6 +38,8 @@ const lineSchema = z.object({
   quantity: z.number().int().min(1).max(50),
   recipientRoomId: z.string().uuid().optional().nullable(),
   note: optionalText,
+  /** Specs chosen for this line, such as a laptop's processor. */
+  attributes: z.record(z.string(), z.string().max(500)).optional().nullable(),
   /** Group requests only: which team member receives each unit. */
   recipients: z
     .array(
@@ -140,6 +142,76 @@ async function assertMayRequest(types: Map<string, { name: string; min_request_r
   }
 }
 
+type TypeAttribute = {
+  id: string;
+  asset_type_id: string;
+  key: string;
+  label: string;
+  field_type: string;
+  options: string[] | null;
+};
+
+async function loadTypeAttributes(typeIds: string[]) {
+  const rows = await query<TypeAttribute>(
+    `select id, asset_type_id, key, label, field_type, options
+       from asset_attribute
+      where active = true and asset_type_id = any($1::uuid[])`,
+    [typeIds],
+  );
+  const map = new Map<string, TypeAttribute[]>();
+  for (const row of rows) {
+    map.set(row.asset_type_id, [...(map.get(row.asset_type_id) ?? []), row]);
+  }
+  return map;
+}
+
+/**
+ * Specs are chosen at request time. The processor decides which laptop is
+ * bought, so it is required whenever the type tracks one; other fields are
+ * optional and can be completed when the asset is registered.
+ */
+function validateLineAttributes(
+  type: { id: string; name: string },
+  attributes: TypeAttribute[],
+  values: Record<string, string> | undefined | null,
+): Record<string, string> {
+  const chosen: Record<string, string> = {};
+  const byKey = new Map(attributes.map((a) => [a.key, a]));
+  for (const [key, raw] of Object.entries(values ?? {})) {
+    const value = String(raw ?? '').trim();
+    if (!value) continue;
+    const attribute = byKey.get(key);
+    if (!attribute) throw new ApiError(400, `${type.name} does not have a field called ${key}.`);
+    if (attribute.field_type === 'select' && !(attribute.options ?? []).includes(value)) {
+      throw new ApiError(400, `Choose a listed ${attribute.label.toLowerCase()} for ${type.name}.`);
+    }
+    if (attribute.field_type === 'number' && Number.isNaN(Number(value))) {
+      throw new ApiError(400, `${attribute.label} must be a number.`);
+    }
+    chosen[key] = value;
+  }
+  if (byKey.has('processor') && !chosen.processor) {
+    throw new ApiError(400, `Choose a processor for ${type.name}.`);
+  }
+  return chosen;
+}
+
+async function saveLineAttributes(
+  tx: { query: typeof query },
+  lineId: string,
+  attributes: TypeAttribute[],
+  values: Record<string, string>,
+) {
+  for (const attribute of attributes) {
+    const value = values[attribute.key];
+    if (!value) continue;
+    await tx.query(
+      `insert into request_line_attribute (request_line_id, attribute_id, value) values ($1,$2,$3)`,
+      [lineId, attribute.id, value],
+    );
+  }
+}
+
 export async function createRequest(user: CurrentUser, input: CreateRequestInput) {
   const raisedForId = input.raisedForId ?? user.id;
 
@@ -172,6 +244,12 @@ export async function createRequest(user: CurrentUser, input: CreateRequestInput
 
   const requesterRoles = raisedForId === user.id ? user.roles : await rolesOf(raisedForId);
   await assertMayRequest(types, requesterRoles);
+
+  const attributesByType = await loadTypeAttributes([...types.keys()]);
+  const lineSpecs = input.lines.map((line) => {
+    const type = types.get(line.assetTypeId)!;
+    return validateLineAttributes(type, attributesByType.get(type.id) ?? [], line.attributes);
+  });
 
   const teamIds = isGroup && !isAdmin(user) ? new Set(await teamMemberIds(user.id)) : null;
 
@@ -238,13 +316,14 @@ export async function createRequest(user: CurrentUser, input: CreateRequestInput
         isGroup,
       ],
     );
-    for (const line of input.lines) {
+    for (const [index, line] of input.lines.entries()) {
       const lineId = uid();
       await tx.query(
         `insert into request_line (id, request_id, asset_type_id, quantity, recipient_room_id, note)
          values ($1,$2,$3,$4,$5,$6)`,
         [lineId, requestId, line.assetTypeId, line.quantity, line.recipientRoomId ?? null, line.note ?? null],
       );
+      await saveLineAttributes(tx, lineId, attributesByType.get(line.assetTypeId) ?? [], lineSpecs[index]);
       if (line.recipients?.length) {
         for (const person of line.recipients) {
           await tx.query(
@@ -446,12 +525,8 @@ export async function getRequest(user: CurrentUser, requestId: string) {
     `select r.id, r.ref, r.raised_by as "raisedById", r.raised_for as "raisedForId", r.raised_at as "raisedAt",
             r.justification, r.priority, r.priority_justification as "priorityJustification",
             r.business_impact as "businessImpact", r.impact_area as "impactArea",
-            r.processor_id as "processorId", r.processor_assigned_at as "processorAssignedAt",
             r.status, r.current_reviewer_id as "currentReviewerId",
             r.review_restarts as "reviewRestarts", r.is_group as "isGroup",
-            pr.name as "processorName", pr.email as "processorEmail", pab.name as "processorAssignedByName",
-            pr.job_title as "processorJobTitle",
-            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr where sr.staff_id = r.processor_id) as "processorRoles",
             r.returned_by as "returnedById", r.returned_at as "returnedAt", r.return_reason as "returnReason",
             r.resubmitted_at as "resubmittedAt",
             rb.name as "raisedByName", rb.email as "raisedByEmail", rf.name as "raisedForName",
@@ -462,8 +537,6 @@ export async function getRequest(user: CurrentUser, requestId: string) {
        join staff rf on rf.id = r.raised_for
        left join staff cr on cr.id = r.current_reviewer_id
        left join staff ret on ret.id = r.returned_by
-       left join staff pr on pr.id = r.processor_id
-       left join staff pab on pab.id = r.processor_assigned_by
       where r.id = $1`,
     [requestId],
   );
@@ -472,6 +545,9 @@ export async function getRequest(user: CurrentUser, requestId: string) {
   const lines = await query<Record<string, unknown>>(
     `select rl.id, rl.quantity, rl.asset_type_id as "assetTypeId", rl.recipient_room_id as "recipientRoomId",
             rl.note, at.name as "assetTypeName", at.custody_kind as "custodyKind", at.category as "categoryName",
+            (select json_agg(json_build_object('key', aa.key, 'label', aa.label, 'value', rla.value) order by aa.position)
+               from request_line_attribute rla join asset_attribute aa on aa.id = rla.attribute_id
+              where rla.request_line_id = rl.id and rla.value is not null and rla.value <> '') as attributes,
             rm.name as "roomName",
             (select count(*) from asset a where a.asset_type_id = rl.asset_type_id and a.status = 'available')::int as "availableCount",
             fd.decision as "decision", fd.approved_amount as "approvedAmount",
@@ -620,8 +696,6 @@ export async function getRequest(user: CurrentUser, requestId: string) {
       canEdit: access.isRequester && request.status === 'returned',
       canResubmit: access.isRequester && request.status === 'returned',
       canDecideApproval: request.status === 'awaiting_approval' && !!sitsWithMe,
-      canAssignProcessor:
-        isOpen && (user.roles.includes('stock_manager') || user.roles.includes('administrator')),
       canForward:
         isOpen && (user.roles.includes('administrator') || (access.isReviewer && request.status === 'under_review')),
     },
@@ -1065,6 +1139,12 @@ export async function updateReturnedRequest(
       }
     }
 
+    const attributesByType = await loadTypeAttributes([...types.keys()]);
+    const lineSpecs = input.lines.map((line) => {
+      const type = types.get(line.assetTypeId)!;
+      return validateLineAttributes(type, attributesByType.get(type.id) ?? [], line.attributes);
+    });
+
     const issued = await one<{ count: string }>(
       `select count(*)::text as count from request_item ri
          join request_line rl on rl.id = ri.request_line_id
@@ -1077,13 +1157,15 @@ export async function updateReturnedRequest(
 
     await withTransaction(async (tx) => {
       await tx.query(`delete from request_line where request_id = $1`, [requestId]);
-      for (const line of input.lines!) {
+      const lines = input.lines!;
+      for (const [index, line] of lines.entries()) {
         const lineId = uid();
         await tx.query(
           `insert into request_line (id, request_id, asset_type_id, quantity, recipient_room_id, note)
            values ($1,$2,$3,$4,$5,$6)`,
           [lineId, requestId, line.assetTypeId, line.quantity, line.recipientRoomId ?? null, line.note ?? null],
         );
+        await saveLineAttributes(tx, lineId, attributesByType.get(line.assetTypeId) ?? [], lineSpecs[index]);
         if (line.recipients?.length) {
           const total = line.recipients.reduce((s, r) => s + r.quantity, 0);
           if (total !== line.quantity) {
@@ -1241,76 +1323,8 @@ export async function approvalsQueue(user: CurrentUser) {
 }
 
 // ------------------------------------------------------------------
-// Processor assignment and forwarding
+// Forwarding
 // ------------------------------------------------------------------
-
-/** People who may process a request: stock managers and administrators. */
-export async function processorCandidates() {
-  const rows = await query<Record<string, unknown>>(
-    `select s.id, s.name, s.email, s.job_title as "jobTitle",
-            (select string_agg(sr.role, ', ' order by sr.role) from staff_role sr where sr.staff_id = s.id) as roles
-       from staff s
-      where s.left_at is null
-        and exists (select 1 from staff_role sr where sr.staff_id = s.id and sr.role in ('stock_manager','administrator'))
-      order by s.name`,
-  );
-  return { rows };
-}
-
-const processorSchema = z.object({
-  processorId: z.string().uuid().nullable(),
-});
-
-/**
- * Assign or reassign the person processing the request. The processor is the
- * stock-side owner once the request has cleared review; the assignment is kept
- * with who made it and when, and always leaves a history entry.
- */
-export async function assignProcessor(user: CurrentUser, requestId: string, body: unknown) {
-  const input = parseBody(processorSchema, body);
-  if (!user.roles.includes('stock_manager') && !user.roles.includes('administrator')) {
-    throw new ApiError(403, 'Only a stock manager or administrator can assign a processor.');
-  }
-  const request = await one<{ id: string; ref: string; status: string; processorId: string | null }>(
-    `select id, ref, status, processor_id as "processorId" from request where id = $1`,
-    [requestId],
-  );
-  if (!request) throw new ApiError(404, 'Request not found.');
-  if (['rejected', 'cancelled', 'fulfilled', 'partly_fulfilled', 'closed'].includes(request.status)) {
-    throw new ApiError(400, 'This request is closed, so its processor can no longer change.');
-  }
-
-  let name: string | null = null;
-  if (input.processorId) {
-    const person = await one<{ id: string; name: string; left_at: string | null; roles: string | null }>(
-      `select s.id, s.name, s.left_at,
-              (select string_agg(sr.role, ', ') from staff_role sr where sr.staff_id = s.id and sr.role in ('stock_manager','administrator')) as roles
-         from staff s where s.id = $1`,
-      [input.processorId],
-    );
-    if (!person) throw new ApiError(400, 'That person could not be found.');
-    if (person.left_at) throw new ApiError(400, 'That person has left the organisation.');
-    if (!person.roles) throw new ApiError(400, 'Only a stock manager or administrator can process a request.');
-    name = person.name;
-  }
-
-  await query(
-    `update request set processor_id = $2,
-            processor_assigned_by = case when $2::uuid is null then processor_assigned_by else $3::uuid end,
-            processor_assigned_at = case when $2::uuid is null then processor_assigned_at else now() end
-      where id = $1`,
-    [requestId, input.processorId, user.id],
-  );
-  await addRequestHistory({
-    requestId,
-    event: input.processorId ? 'ProcessorAssigned' : 'ProcessorCleared',
-    byStaffId: user.id,
-    note: input.processorId
-      ? `Assigned to ${name} as processor.`
-      : 'Processor assignment cleared.',
-  });
-  return getRequest(user, requestId);
-}
 
 /** Everyone who can receive a request or bundle: team leads, line managers, admins. */
 export async function reviewerDirectory() {

@@ -270,7 +270,7 @@ export async function registerAsset(user: CurrentUser, body: unknown) {
   if (input.holderStaffId && input.roomId) throw new ApiError(400, 'An asset is held by a person or a room, not both.');
 
   const id = uid();
-  const ref = await nextAssetRef();
+  const ref = await nextAssetRef(input.assetTypeId);
   const assigned = !!(input.holderStaffId || input.roomId);
 
   await withTransaction(async (tx) => {

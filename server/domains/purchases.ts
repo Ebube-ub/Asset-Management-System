@@ -91,7 +91,10 @@ export async function recordPurchase(user: CurrentUser, body: unknown) {
     `select rl.id, rl.request_id as "requestId", rl.asset_type_id as "assetTypeId",
             rl.recipient_room_id as "roomId", r.ref, at.name as "assetTypeName",
             at.custody_kind as "custodyKind", r.raised_for as "raisedFor",
-            (select count(*) from request_item ri where ri.request_line_id = rl.id and ri.status = 'approved')::int as "approvedCount"
+            (select count(*) from request_item ri where ri.request_line_id = rl.id and ri.status = 'approved')::int as "approvedCount",
+            (select json_object_agg(a.key, v.value)
+               from request_line_attribute v join asset_attribute a on a.id = v.attribute_id
+              where v.request_line_id = rl.id) as "lineAttributes"
        from request_line rl
        join request r on r.id = rl.request_id
        join asset_type at on at.id = rl.asset_type_id
@@ -121,6 +124,9 @@ export async function recordPurchase(user: CurrentUser, body: unknown) {
 
   const purchaseId = uid();
   const createdAssets: string[] = [];
+  // Specs chosen on the request (such as a laptop's processor) follow the item
+  // into the register; per-unit details captured at purchase time win.
+  const inherited = (line.lineAttributes ?? {}) as Record<string, string>;
 
   await withTransaction(async (tx) => {
     await tx.query(
@@ -148,7 +154,7 @@ export async function recordPurchase(user: CurrentUser, body: unknown) {
     for (const item of items) {
       const unit = input.units?.[index];
       const assetId = uid();
-      const ref = await nextAssetRef();
+      const ref = await nextAssetRef(String(line.assetTypeId));
       await tx.query(
         `insert into asset (id, ref, asset_type_id, serial_number, condition, status, purchase_id,
                             request_item_id, registered_by, notes, photo_url)
@@ -166,7 +172,15 @@ export async function recordPurchase(user: CurrentUser, body: unknown) {
           unit?.photoUrl ?? input.photoUrl ?? null,
         ],
       );
-      await saveAttributeValues(tx, assetId, String(line.assetTypeId), unit?.attributes);
+      // Purchased units are often completed later on the asset page, so missing
+      // required fields are not fatal here.
+      await saveAttributeValues(
+        tx,
+        assetId,
+        String(line.assetTypeId),
+        { ...inherited, ...(unit?.attributes ?? {}) },
+        { enforceRequired: false },
+      );
       await tx.query(
         `insert into asset_history (id, asset_id, event, by_staff_id, note)
          values ($1,$2,'AssetRegistered',$3,$4)`,

@@ -32,6 +32,7 @@ type FieldDraft = {
 type TypeDraft = {
   id?: string;
   name: string;
+  refCode: string;
   custodyKind: 'person' | 'location';
   categoryId: string;
   description: string;
@@ -46,6 +47,7 @@ const EMPTY_FIELD: FieldDraft = { key: '', label: '', fieldType: 'text', options
 
 const EMPTY_TYPE: TypeDraft = {
   name: '',
+  refCode: '',
   custodyKind: 'person',
   categoryId: '',
   description: '',
@@ -227,6 +229,7 @@ export function AssetConfigurationPage() {
         ? {
             id: type.id,
             name: type.name,
+            refCode: type.refCode ?? '',
             custodyKind: type.custodyKind,
             categoryId: type.categoryId,
             description: type.description ?? '',
@@ -252,6 +255,7 @@ export function AssetConfigurationPage() {
   const submitType = () => {
     saveType.mutate({
       name: typeDraft.name,
+      refCode: typeDraft.refCode.trim() || null,
       custodyKind: typeDraft.custodyKind,
       categoryId: typeDraft.categoryId || null,
       description: typeDraft.description || null,
@@ -911,6 +915,17 @@ export function AssetConfigurationPage() {
               value={typeDraft.name}
               onChange={(e) => setTypeDraft({ ...typeDraft, name: e.target.value })}
               placeholder="e.g. Office Chair"
+            />
+          </Field>
+          <Field
+            label="Reference code"
+            hint="Used in asset IDs such as i4/LP/0001. Leave blank to derive it from the name."
+          >
+            <Input
+              value={typeDraft.refCode}
+              onChange={(e) => setTypeDraft({ ...typeDraft, refCode: e.target.value })}
+              placeholder="e.g. LP"
+              maxLength={8}
             />
           </Field>
           <div className="grid gap-3 sm:grid-cols-2">

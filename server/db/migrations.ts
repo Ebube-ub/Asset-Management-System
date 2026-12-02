@@ -333,6 +333,86 @@ const migrations: Migration[] = [
       create index if not exists bundle_forward_item_bundle_idx on bundle_forward_item(bundle_id);
     `,
   },
+  {
+    // Specs are chosen when the item is requested, so a laptop request carries
+    // its processor instead of the request carrying a person to process it.
+    id: '2026-12-02-request-line-specs',
+    sql: `
+      create table if not exists request_line_attribute (
+        request_line_id uuid not null references request_line(id) on delete cascade,
+        attribute_id uuid not null references asset_attribute(id),
+        value text,
+        primary key (request_line_id, attribute_id)
+      );
+      create index if not exists request_line_attribute_line_idx on request_line_attribute(request_line_id);
+
+      -- A processor is a fixed choice, not free text, so it can be picked from
+      -- a list when a laptop is requested.
+      update asset_attribute
+         set field_type = 'select',
+             options = array['Intel Core i3','Intel Core i5','Intel Core i7','Intel Core i9',
+                            'AMD Ryzen 5','AMD Ryzen 7','AMD Ryzen 9','Apple M2','Apple M3']
+       where key = 'processor'
+         and asset_type_id in (select id from asset_type where lower(name) like '%laptop%');
+    `,
+  },
+  {
+    // Asset IDs follow i4/<type code>/<number>, e.g. i4/LP/0001 for a laptop.
+    // Each type keeps its own counter so codes never collide across types.
+    id: '2026-12-02-asset-ref-codes',
+    sql: `
+      alter table asset_type add column if not exists ref_code text;
+
+      with base as (
+        select t.id,
+               coalesce(
+                 case when lower(t.name) like '%laptop%' then 'LP'
+                      when lower(t.name) like '%monitor%' then 'MN'
+                      when lower(t.name) like '%phone%' then 'PH'
+                      when lower(t.name) like '%chair%' then 'CH'
+                      when lower(t.name) like '%desk%' then 'DK'
+                      when lower(t.name) like '%projector%' then 'PJ'
+                      when lower(t.name) like '%conditioner%' then 'AC'
+                      when lower(t.name) like '%switch%' then 'SW'
+                 end,
+                 nullif(upper(substr(regexp_replace(t.name, '[^A-Za-z0-9]', '', 'g'), 1, 4)), ''),
+                 'GEN'
+               ) as code
+          from asset_type t
+      ),
+      ranked as (
+        select id, code, row_number() over (partition by code order by id) as dup from base
+      )
+      update asset_type t
+         set ref_code = case when r.dup = 1 then r.code else r.code || r.dup::text end
+        from ranked r
+       where t.id = r.id and t.ref_code is null;
+
+      alter table asset_type alter column ref_code set not null;
+      create unique index if not exists asset_type_ref_code_key on asset_type (ref_code);
+
+      create table if not exists asset_ref_counter (
+        asset_type_id uuid primary key references asset_type(id) on delete cascade,
+        next integer not null default 1
+      );
+
+      -- Renumber the assets already on the register into the new scheme, in the
+      -- order they were registered, so the sequence stays meaningful.
+      with numbered as (
+        select a.id, t.ref_code as code,
+               row_number() over (partition by a.asset_type_id order by a.registered_at, a.id) as n
+          from asset a join asset_type t on t.id = a.asset_type_id
+      )
+      update asset a
+         set ref = 'i4/' || numbered.code || '/' || lpad(numbered.n::text, 4, '0')
+        from numbered
+       where a.id = numbered.id;
+
+      insert into asset_ref_counter (asset_type_id, next)
+      select asset_type_id, count(*) + 1 from asset group by asset_type_id
+      on conflict (asset_type_id) do update set next = excluded.next;
+    `,
+  },
 ];
 
 export async function applyMigrations(): Promise<string[]> {

@@ -78,9 +78,16 @@ export async function nextBundleRef(): Promise<string> {
   return `BND-${year}-${String(Number(row?.n ?? 1)).padStart(4, '0')}`;
 }
 
-export async function nextAssetRef(): Promise<string> {
-  const row = await one<{ n: string }>(`select nextval('asset_ref_seq') as n`);
-  return `AST-${String(Number(row?.n ?? 1)).padStart(5, '0')}`;
+/** The next asset ID for a type: i4/<type code>/<number>, e.g. i4/LP/0001. */
+export async function nextAssetRef(assetTypeId: string): Promise<string> {
+  const counter = await one<{ n: number }>(
+    `insert into asset_ref_counter (asset_type_id, next) values ($1, 2)
+     on conflict (asset_type_id) do update set next = asset_ref_counter.next + 1
+     returning next - 1 as n`,
+    [assetTypeId],
+  );
+  const type = await one<{ code: string }>(`select ref_code as code from asset_type where id = $1`, [assetTypeId]);
+  return `i4/${type?.code ?? 'GEN'}/${String(Number(counter?.n ?? 1)).padStart(4, '0')}`;
 }
 
 export async function addRequestHistory(input: {

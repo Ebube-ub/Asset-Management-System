@@ -47,7 +47,7 @@ export async function configurationOverview() {
   );
 
   const types = await query<Record<string, unknown>>(
-    `select t.id, t.name, t.custody_kind as "custodyKind", t.category,
+    `select t.id, t.name, t.ref_code as "refCode", t.custody_kind as "custodyKind", t.category,
             t.category_id as "categoryId", c.name as "categoryName", c.active as "categoryActive",
             cl.id as "classId", cl.name as "className", cl.active as "classActive",
             t.description, t.active, t.created_at as "createdAt",
@@ -323,6 +323,14 @@ const attributeSchema = z.object({
 
 const assetTypeSchema = z.object({
   name: z.string().trim().min(1, 'A name is required.').max(120),
+  refCode: z
+    .string()
+    .trim()
+    .min(1)
+    .max(8)
+    .regex(/^[A-Za-z0-9]+$/, 'Use letters and numbers only.')
+    .optional()
+    .nullable(),
   custodyKind: z.enum(['person', 'location']),
   categoryId: z.string().uuid('Choose the asset category for this type.'),
   description: z.string().trim().max(500).optional().nullable(),
@@ -332,6 +340,25 @@ const assetTypeSchema = z.object({
   active: z.boolean().optional(),
   attributes: z.array(attributeSchema).max(40).optional(),
 });
+
+/** A short code used in asset IDs when none is typed, e.g. "Laptop" → LAPT. */
+function deriveRefCode(name: string): string {
+  const letters = name.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  return letters.slice(0, 4) || 'GEN';
+}
+
+/** Codes are unique because an asset ID carries only the code and a number. */
+async function uniqueRefCode(base: string, excludeId?: string): Promise<string> {
+  const root = base.trim().toUpperCase();
+  for (let attempt = 1; attempt < 100; attempt += 1) {
+    const candidate = attempt === 1 ? root : `${root}${attempt}`;
+    const clash = excludeId
+      ? await one(`select 1 from asset_type where upper(ref_code) = $1 and id <> $2`, [candidate, excludeId])
+      : await one(`select 1 from asset_type where upper(ref_code) = $1`, [candidate]);
+    if (!clash) return candidate;
+  }
+  throw new ApiError(409, 'Could not choose a unique reference code.');
+}
 
 async function categoryWithClass(categoryId: string) {
   return one<{ id: string; name: string; class_id: string; class_name: string }>(
@@ -348,15 +375,17 @@ export async function createAssetTypeRecord(body: unknown) {
   if (clash) throw new ApiError(409, 'An asset type with that name already exists.');
   const category = await categoryWithClass(input.categoryId);
   if (!category) throw new ApiError(400, 'Choose a valid asset category.');
+  const refCode = await uniqueRefCode(input.refCode?.trim() || deriveRefCode(input.name));
   const id = uid();
   await withTransaction(async (tx) => {
     await tx.query(
-      `insert into asset_type (id, name, custody_kind, category, category_id, description,
+      `insert into asset_type (id, name, ref_code, custody_kind, category, category_id, description,
                                approval_role, approval_stage, min_request_role)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
       [
         id,
         input.name,
+        refCode,
         input.custodyKind,
         category.name,
         category.id,
@@ -401,23 +430,26 @@ export async function updateAssetTypeRecord(typeId: string, body: unknown) {
   }
   const category = input.categoryId ? await categoryWithClass(input.categoryId) : null;
   if (input.categoryId && !category) throw new ApiError(400, 'Choose a valid asset category.');
+  const refCode = input.refCode ? await uniqueRefCode(input.refCode, typeId) : null;
 
   await withTransaction(async (tx) => {
     await tx.query(
       `update asset_type
           set name = coalesce($2, name),
-              custody_kind = coalesce($3, custody_kind),
-              category = coalesce($4, category),
-              category_id = case when $5 then $6::uuid else category_id end,
-              description = coalesce($7, description),
-              approval_role = case when $8 then $9::text else approval_role end,
-              approval_stage = case when $10 then $11::int else approval_stage end,
-              min_request_role = case when $12 then $13::text else min_request_role end,
-              active = coalesce($14, active)
+              ref_code = coalesce($3, ref_code),
+              custody_kind = coalesce($4, custody_kind),
+              category = coalesce($5, category),
+              category_id = case when $6 then $7::uuid else category_id end,
+              description = coalesce($8, description),
+              approval_role = case when $9 then $10::text else approval_role end,
+              approval_stage = case when $11 then $12::int else approval_stage end,
+              min_request_role = case when $13 then $14::text else min_request_role end,
+              active = coalesce($15, active)
         where id = $1`,
       [
         typeId,
         input.name ?? null,
+        refCode,
         input.custodyKind ?? null,
         category?.name ?? null,
         input.categoryId !== undefined,
@@ -512,6 +544,7 @@ export async function saveAttributeValues(
   assetId: string,
   assetTypeId: string,
   values: Record<string, unknown> | undefined,
+  options: { enforceRequired?: boolean } = {},
 ) {
   const fields = await tx.query<{ id: string; key: string; label: string; field_type: string; required: boolean }>(
     `select id, key, label, field_type, required from asset_attribute
@@ -522,7 +555,7 @@ export async function saveAttributeValues(
   for (const field of fields) {
     const raw = provided[field.key];
     const empty = raw === undefined || raw === null || raw === '';
-    if (field.required && empty) {
+    if ((options.enforceRequired ?? true) && field.required && empty) {
       throw new ApiError(400, `${field.label} is required for this asset type.`);
     }
     if (empty) {

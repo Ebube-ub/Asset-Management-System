@@ -19,9 +19,10 @@ type Line = {
   quantity: number;
   recipientRoomId: string;
   allocations: Allocation[];
+  attributes: Record<string, string>;
 };
 
-const EMPTY_LINE: Line = { assetTypeId: '', quantity: 1, recipientRoomId: '', allocations: [] };
+const EMPTY_LINE: Line = { assetTypeId: '', quantity: 1, recipientRoomId: '', allocations: [], attributes: {} };
 
 export function NewRequestPage() {
   const navigate = useNavigate();
@@ -70,6 +71,7 @@ export function NewRequestPage() {
         quantity: l.quantity,
         recipientRoomId: l.recipientRoomId ?? '',
         allocations: (l.recipients ?? []).map((x: any) => ({ staffId: x.staffId, quantity: x.quantity })),
+        attributes: Object.fromEntries((l.attributes ?? []).map((a: any) => [a.key, String(a.value)])),
       })),
     );
   }, [existing.data]);
@@ -122,6 +124,7 @@ export function NewRequestPage() {
             quantity: allocations.length ? allocations.reduce((s, a) => s + a.quantity, 0) : Number(l.quantity),
             recipientRoomId: type?.custodyKind === 'location' ? l.recipientRoomId : null,
             recipients: allocations.length ? allocations : null,
+            attributes: Object.keys(l.attributes ?? {}).length ? l.attributes : null,
           };
         }),
       };
@@ -168,6 +171,9 @@ export function NewRequestPage() {
       if (groupMode && type?.custodyKind === 'person') {
         const total = line.allocations.reduce((s, a) => s + Number(a.quantity || 0), 0);
         if (total < 1) nextErrors.lines = `Choose at least one person for ${type.name}.`;
+      }
+      if (type?.fields?.some((f: any) => f.key === 'processor') && !line.attributes?.processor) {
+        nextErrors.lines = `Choose a processor for ${type.name}.`;
       }
     }
     setErrors(nextErrors);
@@ -277,7 +283,14 @@ export function NewRequestPage() {
                       <Field label={index === 0 ? 'Item' : undefined}>
                         <Select
                           value={line.assetTypeId}
-                          onChange={(e) => updateLine(index, { assetTypeId: e.target.value, recipientRoomId: '', allocations: [] })}
+                          onChange={(e) =>
+                            updateLine(index, {
+                              assetTypeId: e.target.value,
+                              recipientRoomId: '',
+                              allocations: [],
+                              attributes: {},
+                            })
+                          }
                           required
                         >
                           <option value="">Choose an item…</option>
@@ -332,6 +345,61 @@ export function NewRequestPage() {
                         ) : null}
                       </div>
                     </div>
+
+                    {type?.fields?.length ? (
+                      <div className="mt-2.5 grid gap-2.5 sm:grid-cols-2">
+                        {type.fields
+                          .filter((field: any) => field.active !== false)
+                          .map((field: any) => {
+                            const required = field.key === 'processor';
+                            const value = line.attributes?.[field.key] ?? '';
+                            const set = (v: string) =>
+                              updateLine(index, {
+                                attributes: { ...(line.attributes ?? {}), [field.key]: v },
+                              });
+                            return (
+                              <Field
+                                key={field.key}
+                                label={`${field.label}${required ? ' *' : ''}`}
+                                hint={
+                                  required
+                                    ? 'The processor decides which laptop is bought.'
+                                    : undefined
+                                }
+                              >
+                                {field.fieldType === 'select' ? (
+                                  <Select value={value} onChange={(e) => set(e.target.value)}>
+                                    <option value="">Choose…</option>
+                                    {(field.options ?? []).map((option: string) => (
+                                      <option key={option} value={option}>
+                                        {option}
+                                      </option>
+                                    ))}
+                                  </Select>
+                                ) : field.fieldType === 'checkbox' ? (
+                                  <input
+                                    type="checkbox"
+                                    checked={value === 'true'}
+                                    onChange={(e) => set(e.target.checked ? 'true' : 'false')}
+                                  />
+                                ) : (
+                                  <Input
+                                    type={
+                                      field.fieldType === 'number'
+                                        ? 'number'
+                                        : field.fieldType === 'date'
+                                          ? 'date'
+                                          : 'text'
+                                    }
+                                    value={value}
+                                    onChange={(e) => set(e.target.value)}
+                                  />
+                                )}
+                              </Field>
+                            );
+                          })}
+                      </div>
+                    ) : null}
 
                     {isLocation ? (
                       <div className="mt-2.5">

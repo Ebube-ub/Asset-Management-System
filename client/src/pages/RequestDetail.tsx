@@ -15,7 +15,6 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
-  UserCog,
   Users,
   XCircle,
 } from 'lucide-react';
@@ -70,11 +69,6 @@ export function RequestDetailPage() {
   const [forwardTo, setForwardTo] = useState('');
   const [forwardNote, setForwardNote] = useState('');
 
-  const processors = useQuery({
-    queryKey: ['processors'],
-    queryFn: () => api<any>('/processors'),
-    enabled: !!query.data?.access?.canAssignProcessor,
-  });
   const forwardable = useQuery({
     queryKey: ['forwardable', id],
     queryFn: () => api<any>(`/requests/${id}/forwardable`),
@@ -101,16 +95,6 @@ export function RequestDetailPage() {
       );
       setReviewOpen(false);
       setNote('');
-      refresh();
-    },
-    onError: (e: Error) => push(e.message, 'error'),
-  });
-
-  const assignProcessor = useMutation({
-    mutationFn: (processorId: string) =>
-      api<any>(`/requests/${id}/processor`, { method: 'POST', body: { processorId: processorId || null } }),
-    onSuccess: () => {
-      push('Processor updated.', 'success');
       refresh();
     },
     onError: (e: Error) => push(e.message, 'error'),
@@ -311,19 +295,6 @@ export function RequestDetailPage() {
                 value={request.currentReviewerName ?? (pendingStage ? `${ROLE_LABELS[pendingStage.requiredRole as Role]} approval` : 'Nobody — with the stock check')}
               />
               <Summary label="Progress" value={`${issued} of ${itemCount} issued${onOrder ? `, ${onOrder} in progress` : ''}`} />
-              <Summary
-                label="Processor"
-                value={
-                  request.processorName
-                    ? `${request.processorName}${request.processorJobTitle ? ` · ${request.processorJobTitle}` : ''}`
-                    : 'Not assigned yet'
-                }
-                hint={
-                  request.processorAssignedAt
-                    ? `Assigned by ${request.processorAssignedByName ?? 'stock manager'} · ${shortDate(request.processorAssignedAt)}`
-                    : undefined
-                }
-              />
               {request.resubmittedAt ? (
                 <Summary label="Resubmitted" value={dateTime(request.resubmittedAt)} />
               ) : null}
@@ -434,6 +405,15 @@ export function RequestDetailPage() {
                   action={<Badge className="bg-slate-100 text-slate-600 ring-slate-200">{line.availableCount} in stock</Badge>}
                 />
                 <div className="space-y-4 p-5">
+                  {line.attributes?.length ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {line.attributes.map((a: any) => (
+                        <Badge key={a.key} className="bg-slate-100 text-slate-700 ring-slate-200">
+                          {a.label}: {a.value}
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : null}
                   {line.recipients?.length ? (
                     <div className="flex flex-wrap gap-1.5">
                       {line.recipients.map((r: any) => (
@@ -591,49 +571,6 @@ export function RequestDetailPage() {
         </div>
 
         <div className="space-y-4">
-          <Card>
-            <CardHeader
-              title="Processor"
-              subtitle="The person responsible for processing this request at the stock stage"
-              action={<UserCog className="h-4 w-4 text-slate-400" />}
-            />
-            <div className="space-y-3 p-5">
-              {request.processorName ? (
-                <div>
-                  <p className="text-[13px] font-semibold text-ink">{request.processorName}</p>
-                  <p className="text-[11px] text-slate-500">
-                    {request.processorJobTitle ?? 'Stock team'} · {request.processorEmail}
-                  </p>
-                  {request.processorAssignedAt ? (
-                    <p className="mt-0.5 text-[10.5px] text-slate-400">
-                      Assigned by {request.processorAssignedByName ?? 'a stock manager'} on{' '}
-                      {dateTime(request.processorAssignedAt)}
-                    </p>
-                  ) : null}
-                </div>
-              ) : (
-                <p className="text-xs text-slate-500">No processor has been assigned to this request yet.</p>
-              )}
-              {access?.canAssignProcessor ? (
-                <Field label={request.processorId ? 'Reassign processor' : 'Assign a processor'}>
-                  <Select
-                    value={request.processorId ?? ''}
-                    disabled={assignProcessor.isPending}
-                    onChange={(e) => assignProcessor.mutate(e.target.value)}
-                  >
-                    <option value="">Not assigned</option>
-                    {(processors.data?.rows ?? []).map((p: any) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                        {p.jobTitle ? ` — ${p.jobTitle}` : ''}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-              ) : null}
-            </div>
-          </Card>
-
           {query.data.forwards?.length ? (
             <Card>
               <CardHeader
