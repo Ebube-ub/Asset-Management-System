@@ -15,6 +15,7 @@ import {
 
 type Allocation = { staffId: string; quantity: number };
 type Line = {
+  assetClassId: string;
   assetTypeId: string;
   quantity: number;
   recipientRoomId: string;
@@ -22,7 +23,7 @@ type Line = {
   attributes: Record<string, string>;
 };
 
-const EMPTY_LINE: Line = { assetTypeId: '', quantity: 1, recipientRoomId: '', allocations: [], attributes: {} };
+const EMPTY_LINE: Line = { assetClassId: '', assetTypeId: '', quantity: 1, recipientRoomId: '', allocations: [], attributes: {} };
 
 export function NewRequestPage() {
   const navigate = useNavigate();
@@ -67,6 +68,7 @@ export function NewRequestPage() {
     setGroupMode(!!r.isGroup);
     setLines(
       existing.data.lines.map((l: any) => ({
+        assetClassId: l.assetClassId ?? '',
         assetTypeId: l.assetTypeId,
         quantity: l.quantity,
         recipientRoomId: l.recipientRoomId ?? '',
@@ -277,9 +279,40 @@ export function NewRequestPage() {
                 const type = typeById.get(line.assetTypeId);
                 const isLocation = type?.custodyKind === 'location';
                 const allocated = line.allocations.reduce((s, a) => s + Number(a.quantity || 0), 0);
+                // The class is chosen first, then only that class's items are offered.
+                const classId = line.assetClassId || type?.classId || '';
+                const classTypes: any[] = (meta.data?.assetTypes ?? []).filter(
+                  (t: any) => t.classId === classId,
+                );
+                const byCategory = classTypes.reduce<Record<string, any[]>>((acc, t) => {
+                  acc[t.categoryName] = [...(acc[t.categoryName] ?? []), t];
+                  return acc;
+                }, {});
                 return (
                   <div key={index} className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5">
-                    <div className={cn('grid gap-3', groupMode && !isLocation ? 'sm:grid-cols-[1fr_auto]' : 'sm:grid-cols-[1.6fr_0.5fr_auto]')}>
+                    <div className={cn('grid gap-3', groupMode && !isLocation ? 'sm:grid-cols-[0.9fr_1.4fr_auto_auto]' : 'sm:grid-cols-[0.9fr_1.4fr_0.5fr_auto]')}>
+                      <Field label={index === 0 ? 'Class' : undefined}>
+                        <Select
+                          value={classId}
+                          onChange={(e) =>
+                            updateLine(index, {
+                              assetClassId: e.target.value,
+                              assetTypeId: '',
+                              recipientRoomId: '',
+                              allocations: [],
+                              attributes: {},
+                            })
+                          }
+                          required
+                        >
+                          <option value="">Choose a class…</option>
+                          {(meta.data?.assetClasses ?? []).map((assetClass: any) => (
+                            <option key={assetClass.id} value={assetClass.id}>
+                              {assetClass.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
                       <Field label={index === 0 ? 'Item' : undefined}>
                         <Select
                           value={line.assetTypeId}
@@ -292,28 +325,25 @@ export function NewRequestPage() {
                             })
                           }
                           required
+                          disabled={!classId}
                         >
-                          <option value="">Choose an item…</option>
-                          {(meta.data?.assetClasses ?? []).map((assetClass: any) => {
-                            const options = (meta.data?.assetTypes ?? []).filter(
-                              (t: any) => t.classId === assetClass.id,
-                            );
-                            if (!options.length) return null;
-                            return (
-                              <optgroup key={assetClass.id} label={assetClass.name}>
-                                {options.map((t: any) => (
-                                  <option key={t.id} value={t.id}>
-                                    {t.categoryName} · {t.name}
-                                    {t.minRequestRole ? ` · ${t.minRequestRole.replace('_', ' ')} and above` : ''}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            );
-                          })}
+                          <option value="">{classId ? 'Choose an item…' : 'Choose a class first'}</option>
+                          {Object.entries(byCategory).map(([categoryName, options]) => (
+                            <optgroup key={categoryName} label={categoryName}>
+                              {options.map((t: any) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.name}
+                                  {t.minRequestRole ? ` · ${t.minRequestRole.replace('_', ' ')} and above` : ''}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
                         </Select>
                         {type ? (
-                          <p className="mt-1 text-[10.5px] text-slate-400">
-                            {type.className} › {type.categoryName}
+                          <p className="mt-1 text-[10.5px] text-slate-400">{type.categoryName}</p>
+                        ) : classId && !classTypes.length ? (
+                          <p className="mt-1 text-[10.5px] text-amber-600">
+                            Nothing in this class can be requested yet.
                           </p>
                         ) : null}
                       </Field>
