@@ -68,14 +68,16 @@ const CATEGORIES = [
 ];
 
 const TYPES = [
-  { key: 'laptop', name: 'Dell Latitude 7440 Laptop', custody: 'person', category: 'Computing Devices' },
-  { key: 'monitor', name: 'HP EliteDisplay E24 Monitor', custody: 'person', category: 'Computing Devices' },
-  { key: 'phone', name: 'Cisco 8841 IP Phone', custody: 'person', category: 'Computing Devices' },
-  { key: 'chair', name: 'Herman Miller Aeron Chair', custody: 'person', category: 'Office Seating' },
-  { key: 'desk', name: 'Motion Standing Desk', custody: 'person', category: 'Desks and Tables' },
-  { key: 'projector', name: 'Epson EB-L200 Projector', custody: 'location', category: 'Presentation Equipment' },
-  { key: 'ac', name: 'Split Air Conditioner 1.5HP', custody: 'location', category: 'Air Conditioning' },
-  { key: 'switch', name: 'Cisco Catalyst 24-Port Switch', custody: 'location', category: 'Networking Equipment' },
+  // A type is the kind of asset, not a chosen model: brand, model and the other
+  // spec fields say exactly which system is wanted.
+  { key: 'laptop', name: 'Laptop', custody: 'person', category: 'Computing Devices' },
+  { key: 'monitor', name: 'Monitor', custody: 'person', category: 'Computing Devices' },
+  { key: 'phone', name: 'IP Phone', custody: 'person', category: 'Computing Devices' },
+  { key: 'chair', name: 'Office Chair', custody: 'person', category: 'Office Seating' },
+  { key: 'desk', name: 'Standing Desk', custody: 'person', category: 'Desks and Tables' },
+  { key: 'projector', name: 'Projector', custody: 'location', category: 'Presentation Equipment' },
+  { key: 'ac', name: 'Air Conditioner', custody: 'location', category: 'Air Conditioning' },
+  { key: 'switch', name: 'Network Switch', custody: 'location', category: 'Networking Equipment' },
 ];
 
 export async function seedIfEmpty(): Promise<void> {

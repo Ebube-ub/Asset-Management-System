@@ -413,6 +413,52 @@ const migrations: Migration[] = [
       on conflict (asset_type_id) do update set next = excluded.next;
     `,
   },
+  {
+    // A type is the kind of asset, not a chosen model. A request picks the kind
+    // (Laptop, Monitor, Chair…) and the type's spec fields (Brand, Model, …)
+    // say exactly which system is wanted, so the catalogue types lose the model
+    // from their names.
+    id: '2026-12-02-generic-asset-kinds',
+    sql: `
+      with kind_map(old_name, kind) as (
+        values ('Dell Latitude 7440 Laptop','Laptop'),
+               ('HP EliteDisplay E24 Monitor','Monitor'),
+               ('Cisco 8841 IP Phone','IP Phone'),
+               ('Herman Miller Aeron Chair','Office Chair'),
+               ('Motion Standing Desk','Standing Desk'),
+               ('Epson EB-L200 Projector','Projector'),
+               ('Split Air Conditioner 1.5HP','Air Conditioner'),
+               ('Cisco Catalyst 24-Port Switch','Network Switch')
+      )
+      update asset_type t
+         set name = m.kind
+        from kind_map m
+       where t.name = m.old_name
+         and not exists (select 1 from asset_type x where x.name = m.kind and x.id <> t.id);
+
+      -- Assets already on the register keep the model they were bought as: it
+      -- moves from the type name into the asset's own Brand/Model fields.
+      with kind_map(old_name, kind, brand, model) as (
+        values ('Dell Latitude 7440 Laptop','Laptop','Dell','Latitude 7440'),
+               ('HP EliteDisplay E24 Monitor','Monitor','HP','EliteDisplay E24'),
+               ('Cisco 8841 IP Phone','IP Phone','Cisco','8841'),
+               ('Herman Miller Aeron Chair','Office Chair','Herman Miller',null),
+               ('Motion Standing Desk','Standing Desk','Motion',null),
+               ('Epson EB-L200 Projector','Projector','Epson','EB-L200'),
+               ('Split Air Conditioner 1.5HP','Air Conditioner',null,'Split 1.5HP'),
+               ('Cisco Catalyst 24-Port Switch','Network Switch','Cisco','Catalyst 24-Port')
+      )
+      insert into asset_attribute_value (asset_id, attribute_id, value)
+      select a.id, at.id, case at.key when 'brand' then m.brand else m.model end
+        from kind_map m
+        join asset_type t on t.name = m.kind
+        join asset a on a.asset_type_id = t.id
+        join asset_attribute at on at.asset_type_id = t.id and at.key in ('brand','model')
+       where not exists (select 1 from asset_type x where x.name = m.old_name)
+         and case at.key when 'brand' then m.brand else m.model end is not null
+      on conflict (asset_id, attribute_id) do nothing;
+    `,
+  },
 ];
 
 export async function applyMigrations(): Promise<string[]> {
