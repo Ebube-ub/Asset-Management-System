@@ -45,6 +45,9 @@ export function AssetsPage() {
   const [photo, setPhoto] = useState<{ url: string; name: string } | null>(null);
   const [attributes, setAttributes] = useState<Record<string, string>>({});
 
+  // Only the stock manager (and the administrator) may see what is available in stock.
+  const canViewStock = hasRole('stock_manager') || hasRole('administrator');
+
   const meta = useQuery({ queryKey: ['meta'], queryFn: () => api<any>('/meta') });
   const query = useQuery({
     queryKey: ['assets', { search, status, classId, typeId, scope, page, sort, dir }],
@@ -55,10 +58,11 @@ export function AssetsPage() {
   });
 
   useEffect(() => {
-    setStatus(params.get('status') ?? '');
+    const nextStatus = params.get('status') ?? '';
+    setStatus(canViewStock || nextStatus !== 'available' ? nextStatus : '');
     setScope(params.get('scope') ?? 'all');
     if (params.get('register') === '1') setRegisterOpen(true);
-  }, [params]);
+  }, [params, canViewStock]);
 
   const selectedType = (meta.data?.assetTypes ?? []).find((t: any) => t.id === form.assetTypeId);
 
@@ -84,7 +88,7 @@ export function AssetsPage() {
     }
   };
 
-  const canRegister = hasRole('stock_manager') || hasRole('administrator');
+  const canRegister = canViewStock;
 
   return (
     <div className="space-y-4">
@@ -92,7 +96,9 @@ export function AssetsPage() {
         <div>
           <h1 className="text-[22px] font-bold tracking-tight text-ink">Assets</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Every physical item is tracked individually — serial number, condition, holder or location, and full history.
+            {canViewStock
+              ? 'Every physical item is tracked individually — serial number, condition, holder or location, and full history.'
+              : 'The assets issued to you — serial number, condition, holder or location, and full history.'}
           </p>
         </div>
         {canRegister ? (
@@ -114,9 +120,11 @@ export function AssetsPage() {
           />
           <Select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
             <option value="">All statuses</option>
-            {Object.entries(ASSET_STATUS_LABELS).map(([k, v]) => (
-              <option key={k} value={k}>{v}</option>
-            ))}
+            {Object.entries(ASSET_STATUS_LABELS)
+              .filter(([key]) => canViewStock || key !== 'available')
+              .map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
           </Select>
           <Select value={classId} onChange={(e) => { setClassId(e.target.value); setTypeId(''); setPage(1); }}>
             <option value="">All asset classes</option>
@@ -148,7 +156,11 @@ export function AssetsPage() {
           <EmptyState
             icon={<Boxes className="h-6 w-6" />}
             title="No assets match these filters"
-            message="Register an asset found in the store, or issue one from a fulfilled request."
+            message={
+              canViewStock
+                ? 'Register an asset found in the store, or issue one from a fulfilled request.'
+                : 'Assets issued to you appear here once the stock manager records the handover.'
+            }
           />
         ) : (
           <>

@@ -664,7 +664,7 @@ api.get(
   '/assets/:id',
   requireAuth,
   asyncHandler(async (req, res) => {
-    res.json(await getAsset(req.params.id));
+    res.json(await getAsset(req.user!, req.params.id));
   }),
 );
 

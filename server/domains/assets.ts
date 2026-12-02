@@ -28,6 +28,8 @@ export async function listAssets(user: CurrentUser, filters: AssetFilters) {
   const where: string[] = [];
   const params: unknown[] = [];
 
+  const canViewStock =
+    user.roles.includes('stock_manager') || user.roles.includes('administrator');
   const onlyMine =
     filters.scope === 'mine' ||
     !user.roles.some((r) =>
@@ -37,6 +39,8 @@ export async function listAssets(user: CurrentUser, filters: AssetFilters) {
     params.push(user.id);
     where.push(`a.holder_staff_id = $${params.length}`);
   }
+  // The shelf is the stock manager's view: nobody else may browse what is available in stock.
+  if (!canViewStock) where.push(`a.status <> 'available'`);
   if (filters.status) {
     params.push(filters.status);
     where.push(`a.status = $${params.length}`);
@@ -117,7 +121,23 @@ export async function listAssets(user: CurrentUser, filters: AssetFilters) {
   };
 }
 
-export async function getAsset(assetId: string) {
+/** A non-stock user still sees an asset they were issued, returned or recorded work on. */
+async function hasAssetConnection(userId: string, assetId: string): Promise<boolean> {
+  const row = await one(
+    `select 1 from asset_release
+      where asset_id = $1 and (recipient_staff_id = $2 or issued_by = $2 or handover_by = $2)
+     union all
+     select 1 from asset_movement
+      where asset_id = $1 and (requested_by = $2 or confirmed_by = $2 or to_staff_id = $2)
+     union all
+     select 1 from asset_history where asset_id = $1 and by_staff_id = $2
+     limit 1`,
+    [assetId, userId],
+  );
+  return !!row;
+}
+
+export async function getAsset(user: CurrentUser, assetId: string) {
   const asset = await one<Record<string, unknown>>(
     `select a.id, a.ref, a.serial_number as "serialNumber", a.condition, a.status, a.notes,
             a.photo_url as "photoUrl", a.handover_status as "handoverStatus",
@@ -146,6 +166,16 @@ export async function getAsset(assetId: string) {
     [assetId],
   );
   if (!asset) throw new ApiError(404, 'Asset not found.');
+
+  const canViewStock =
+    user.roles.includes('stock_manager') || user.roles.includes('administrator');
+  if (
+    !canViewStock &&
+    String(asset.status) === 'available' &&
+    !(await hasAssetConnection(user.id, assetId))
+  ) {
+    throw new ApiError(403, 'Only the stock manager can see what is available in stock.');
+  }
 
   const history = await query<Record<string, unknown>>(
     `select h.id, h.event, h.from_holder as "fromHolder", h.to_holder as "toHolder", h.at, h.note,
@@ -354,7 +384,7 @@ export async function updateAsset(user: CurrentUser, assetId: string, body: unkn
     byStaffId: user.id,
     note: input.photoUrl ? 'Details updated, including the asset photo.' : 'Asset details updated.',
   });
-  return getAsset(assetId);
+  return getAsset(user, assetId);
 }
 
 const destinationSchema = z.object({
